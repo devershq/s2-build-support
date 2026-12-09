@@ -9,6 +9,11 @@
 - `configurePublishSigning`(`configureLibraryPublishing`·`configureCentralPortalRepository` 가 부름): 서명을 **Maven Central(`CentralPortal`)로 올릴 때만** 필수로 봅니다.
   GitHub Packages(`configureGitHubPackagesRepository`)로만 올릴 때는 서명 키가 없어도 배포됩니다(키가 있으면 서명도 함께 올라감).
 
+### 수정
+
+- **로컬 빌드의 Fat JAR**(배포가 아닌 빌드에서 `jar` 가 의존성을 합칠 때)에 `Multi-Release: true` 가 빠져, 합친 Multi-Release JAR 의 버전별 클래스가 쓰이지 않았습니다.
+  예: jsch 의 Java 15 이상용 EdDSA 구현이 무시돼 composite build(`includeBuild`)로 s2-kit 을 쓰는 앱에서 ed25519 키 SFTP 로그인이 실패했습니다. 이제 Fat JAR 매니페스트에 넣습니다(배포 JAR 는 그대로).
+
 ## [1.0.1] - 2026-11-21
 
 ### ⚠️ 동작 변경

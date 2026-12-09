@@ -9,6 +9,11 @@
 - `configurePublishSigning` (called by `configureLibraryPublishing` and `configureCentralPortalRepository`) now requires signing **only when publishing to Maven Central (`CentralPortal`)**.
   Publishing only to GitHub Packages (`configureGitHubPackagesRepository`) works without a signing key (artifacts are still signed when a key is configured).
 
+### Fixed
+
+- **The local-build Fat JAR** (when a non-publishing build merges dependencies into `jar`) lacked `Multi-Release: true`, so the version-specific classes of merged Multi-Release JARs were ignored.
+  For example jsch's EdDSA implementation for Java 15+ was skipped and ed25519 SFTP logins failed in apps using s2-kit through a composite build (`includeBuild`). The Fat JAR manifest now has it (published JARs are unchanged).
+
 ## [1.0.1] - 2026-11-21
 
 ### ⚠️ Changes in behavior

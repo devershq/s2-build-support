@@ -1369,6 +1369,12 @@ public class S2BuildUtils {
 
             // Manifest 설정
             applyManifest(task, project, version);
+            if (finalBuildFatJar) {
+                // 합친 의존성에 Multi-Release JAR(예: jsch 의 META-INF/versions/15 EdDSA 구현)가 있으면 이 표시가 있어야
+                // JVM 이 버전별 클래스를 쓴다. 없으면 기본 클래스만 쓰여 기능이 조용히 빠진다(jsch: ed25519 키 로그인 실패).
+                // 버전별 폴더가 없는 JAR 에는 아무 영향이 없다.
+                task.manifest(manifest -> manifest.attributes(Map.of("Multi-Release", "true")));
+            }
         });
     }
 
