@@ -38,6 +38,12 @@ jobs:
           set -o pipefail
           # Keep the full output in build.log; the log view shows the last 150 lines | 전체 출력은 build.log 에 두고 로그 화면에는 마지막 150줄만 표시
           ./gradlew build --stacktrace 2>&1 | tee build.log | tail -150
+      - name: Show the build failure
+        if: failure()
+        shell: bash
+        run: |
+          # With --stacktrace the last 150 lines above can be stack frames only, so print the "What went wrong" part from build.log | --stacktrace 면 위 150줄이 스택트레이스로만 채워질 수 있으므로 build.log 에서 원인 부분을 따로 출력
+          sed -n '/What went wrong/,/^\* Try/p' build.log | head -80 || true
       - name: Show failed tests
         if: failure()
         shell: bash
