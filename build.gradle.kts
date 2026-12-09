@@ -89,14 +89,18 @@ java {
     // Maven Central 필수 요건: 소스 및 자바독 JAR 생성
     // [의도된 예외] 다른 s2-* 프로젝트는 S2BuildUtils.determineSourceJarStatus()로 조건부 생성하지만,
     // 이 프로젝트는 자기 자신을 빌드하는 중이라 아직 컴파일된 S2BuildUtils를 여기서 참조할 수 없다
-    // (Central Portal Zip 번들링 중복과 동일한 부트스트래핑 문제). 이 프로젝트는 항상 CentralPortal로만
+    // (Central Portal Zip 번들링 중복과 동일한 부트스트래핑 문제). 이 프로젝트는 CentralPortal로
     // 배포되므로 무조건 생성이 오히려 안전하다 (건너뛰면 Central 검증에서 배포 자체가 거부됨).
     withSourcesJar()
     withJavadocJar()
 }
 
 // GPG 서명 설정 (Maven Central 필수)
+// Central 로 올릴 때만 필수 — GitHub Packages 는 서명 키 없이도 올린다(키가 있으면 함께 서명). S2BuildUtils.configurePublishSigning 과 같다
 signing {
+    setRequired({
+        gradle.taskGraph.allTasks.any { it is PublishToMavenRepository && it.repository?.name == "CentralPortal" }
+    })
     sign(publishing.publications)
 }
 
@@ -128,9 +132,13 @@ tasks.jar {
 
 
 /*
- * [Gradle 플러그인 배포 - Maven Central]
+ * [Gradle 플러그인 배포 - Maven Central·GitHub Packages]
  *
- * Tasks → publishing → publishAllPublicationsToCentralPortalRepository 태스크 실행
+ * 대상을 골라서 실행한다(되돌릴 수 없는 Central 배포가 섞이지 않도록 그냥 publish 는 막는다 — 맨 아래):
+ *   ./gradlew publishToGitHubPackages    GitHub Packages(devershq/packages, 비공개 — 지울 수 있음). 인증: gpr.user / gpr.key(write:packages)
+ *   ./gradlew publishToMavenCentral      Maven Central (Central Portal 업로드 후 포털에서 수동 배포 승인)
+ *   ./gradlew publish -PpublishAll=true  두 곳 모두 (정말 필요할 때만)
+ * GitHub Packages 에서 받으려면 쓰는 쪽 pluginManagement.repositories 에 https://maven.pkg.github.com/devershq/packages(인증)를 더한다.
  *
  * [사용 방법]
  *
@@ -190,6 +198,16 @@ publishing {
         }
     }
     repositories {
+        // GitHub Packages(devershq/packages — s2-util·s2-kit 과 같은 공용 비공개 저장소)
+        // 이름은 S2BuildUtils.configureGitHubPackagesRepository 와 같게 "s2-packages"
+        maven {
+            name = "s2-packages"
+            url = uri("https://maven.pkg.github.com/devershq/packages")
+            credentials {
+                username = project.findProperty("gpr.user")?.toString() ?: System.getenv("GITHUB_ACTOR")
+                password = project.findProperty("gpr.key")?.toString() ?: System.getenv("GITHUB_TOKEN")
+            }
+        }
         // Central Portal 배포 설정
         maven {
             name = "CentralPortal"
@@ -376,5 +394,35 @@ afterEvaluate {
                 )
             }
         }
+    }
+}
+
+// --------------------------------------------------------------------------------------
+// [배포 대상 고르기] — 위 "Gradle 플러그인 배포" 주석 참고 (s2-kit·s2-util 과 같은 방식)
+// --------------------------------------------------------------------------------------
+val githubPackagesTask = "publishAllPublicationsToS2-packagesRepository"
+val centralTask = "publishAllPublicationsToCentralPortalRepository"
+
+tasks.register("publishToGitHubPackages") {
+    group = "publishing"
+    description = "Publishes to GitHub Packages (devershq/packages) | GitHub Packages(devershq/packages)에 배포"
+    dependsOn(githubPackagesTask)
+}
+
+tasks.register("publishToMavenCentral") {
+    group = "publishing"
+    description = "Uploads to the Maven Central Portal | Maven Central Portal 에 업로드"
+    dependsOn(centralTask)
+}
+
+// A bare `publish` would go to both places at once | 그냥 publish 는 두 곳에 동시에 배포되므로 막는다
+gradle.taskGraph.whenReady {
+    val repos = allTasks.filterIsInstance<PublishToMavenRepository>().mapNotNull { it.repository?.name }.toSet()
+    if ("CentralPortal" in repos && "s2-packages" in repos && findProperty("publishAll")?.toString() != "true") {
+        throw GradleException(
+            "배포 대상을 골라 주세요: ./gradlew publishToGitHubPackages 또는 ./gradlew publishToMavenCentral " +
+                "(두 곳 모두: ./gradlew publish -PpublishAll=true) | Choose a target: publishToGitHubPackages or " +
+                "publishToMavenCentral (both: publish -PpublishAll=true)"
+        )
     }
 }
