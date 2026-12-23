@@ -186,6 +186,76 @@ class ShadowRelocationTest {
         }
     }
 
+    @Test
+    @DisplayName("Shadow 배포 JAR 에 로컬 프로젝트가 쓰는 의존성도 재배치되어 들어간다 (POM 에 없으므로 빠지면 사용하는 쪽에서 깨짐)")
+    void dependenciesOfLocalProjectsAreShaded() throws Exception {
+        TestProjects projects = new TestProjects(dir);
+        projects.library("impl", "1.0", "a.b.Foo");
+        Path root = dir.resolve("multi");
+        TestProjects.write(root.resolve("settings.gradle"), "rootProject.name = 'multi'\ninclude 'core', 'lib'");
+        TestProjects.write(root.resolve("core/build.gradle"),
+                projects.script("", "dependencies { implementation 'test:impl:1.0' }"));
+        TestProjects.write(root.resolve("core/src/main/java/core/C.java"), "package core; public class C { a.b.Foo f; }");
+        TestProjects.write(root.resolve("lib/build.gradle"),
+                projects.script("id 'maven-publish'\nid 'com.gradleup.shadow'", "ext.shadedPackagePrefix = 'x.shaded'\n"
+                        + "dependencies { implementation project(':core') }\n" + TestProjects.publishTo(dir.resolve("out"))));
+
+        TestProjects.run(root, ":lib:publishMavenJavaPublicationToOutRepository");
+
+        Path jar = dir.resolve("out/demo/lib/1.0/lib-1.0.jar");
+        assertTrue(TestProjects.entries(jar).contains("x/shaded/a/b/Foo.class"), TestProjects.entries(jar).toString());
+        assertTrue(TestProjects.text(jar, "core/C.class").contains("x/shaded/a/b/Foo"));
+    }
+
+    @Test
+    @DisplayName("check 의 testArtifact 는 build 와 같은 재배치된 JAR 를 검증한다")
+    void checkVerifiesTheRelocatedJar() throws Exception {
+        TestProjects projects = new TestProjects(dir);
+        projects.library("impl", "1.0", "a.b.Foo");
+        Path project = dir.resolve("demo");
+        TestProjects.write(project.resolve("settings.gradle"), "rootProject.name = 'demo'");
+        TestProjects.write(project.resolve("src/main/java/demo/X.java"), """
+                package demo;
+                public class X {
+                    public static void main(String[] args) {
+                        System.out.println("USES " + a.b.Foo.class.getName());
+                    }
+                }
+                """);
+        TestProjects.write(project.resolve("build.gradle"),
+                projects.script("id 'com.gradleup.shadow'", "ext.shadedPackagePrefix = 'x.shaded'\n"
+                        + "ext.artifactTestClassNames = ['demo.X']\ndependencies { implementation 'test:impl:1.0' }"));
+
+        BuildResult result = TestProjects.run(project, "check");
+
+        assertTrue(result.getOutput().contains("USES x.shaded.a.b.Foo"), result.getOutput());
+        assertFalse(Files.exists(project.resolve("build/libs/demo-1.0-all.jar")));
+    }
+
+    @Test
+    @DisplayName("의존성과 앞 두 단계 패키지가 같아도 프로젝트 자신과 api 로컬 프로젝트의 클래스는 옮기지 않는다")
+    void ownPackagesAreNotRelocated() throws Exception {
+        TestProjects projects = new TestProjects(dir);
+        projects.library("impl", "1.0", "com.acme.util.Foo");
+        Path root = dir.resolve("multi");
+        TestProjects.write(root.resolve("settings.gradle"), "rootProject.name = 'multi'\ninclude 'core', 'app'");
+        TestProjects.write(root.resolve("core/build.gradle"), projects.script("", ""));
+        TestProjects.write(root.resolve("core/src/main/java/com/acme/core/C.java"),
+                "package com.acme.core; public class C {}");
+        TestProjects.write(root.resolve("app/src/main/java/com/acme/app/X.java"),
+                "package com.acme.app; public class X { com.acme.util.Foo f; public com.acme.core.C c; }");
+        TestProjects.write(root.resolve("app/build.gradle"),
+                projects.script("id 'com.gradleup.shadow'", "ext.shadedPackagePrefix = 'x.shaded'\n"
+                        + "dependencies { implementation 'test:impl:1.0'; api project(':core') }"));
+
+        TestProjects.run(root, ":app:shadowJar");
+
+        Path jar = root.resolve("app/build/libs/app-1.0.jar");
+        String use = TestProjects.text(jar, "com/acme/app/X.class");
+        assertTrue(use.contains("x/shaded/com/acme/util/Foo"), "의존성은 재배치");
+        assertTrue(use.contains("com/acme/core/C") && !use.contains("x/shaded/com/acme/core"), "api 로컬 프로젝트는 그대로");
+    }
+
     /** 클래스 하나를 담은 jar 와 pom 을 Maven 형식 저장소에 만든다 */
     private void module(Path repo, String name, String pkg, String cls) throws Exception {
         Path src = Files.createDirectories(dir.resolve("src-" + name + "/" + pkg.replace('.', '/')));

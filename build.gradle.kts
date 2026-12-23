@@ -110,6 +110,7 @@ dependencies {
 
     testImplementation(gradleTestKit())
     testImplementation(libs.junit.jupiter.api)
+    testImplementation(libs.junit.jupiter.params)
     testRuntimeOnly(libs.junit.jupiter.engine)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
@@ -375,6 +376,7 @@ afterEvaluate {
                 .encodeToString("$centralUser:$centralPass".toByteArray(StandardCharsets.UTF_8))
             val request = HttpRequest.newBuilder()
                 .uri(URI.create(centralUploadUrl))
+                .timeout(Duration.ofMinutes(10)) // 응답 대기 제한 (connectTimeout 은 연결까지만) — S2BuildUtils 와 동일
                 .header("Content-Type", "multipart/form-data; boundary=$boundary")
                 .header("Authorization", "Basic $auth")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(baos.toByteArray()))

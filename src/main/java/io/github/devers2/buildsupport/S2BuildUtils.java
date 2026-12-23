@@ -608,18 +608,9 @@ public class S2BuildUtils {
          * 4. 빌드/배포 모드 및 태스크 분석
          * ========================================================================
          */
-        List<String> taskNames = project.getGradle().getStartParameter().getTaskNames();
-        // 'publish'가 포함된 태스크(publishing)인지 확인 (단순 메타데이터 생성 제외)
-        boolean isAnyPublish = taskNames.stream().anyMatch(name -> {
-            String lowerName = name.toLowerCase();
-            return lowerName.contains("publish") && !lowerName.contains("metadata");
-        });
-
-        // 'build', 'assemble', 'shadow' 등 빌드 태스크 확인
-        boolean isBuildTask = taskNames.stream().anyMatch(name -> {
-            String lowerName = name.toLowerCase();
-            return lowerName.contains("build") || lowerName.contains("assemble") || lowerName.contains("shadow");
-        });
+        // 명령에 적은 태스크 이름만 보면 축약 이름(pMJPTOR)이나 publish 에 의존하는 태스크(release)로 배포할 때 놓치므로,
+        // 실제로 실행할 태스크 목록(task graph)까지 보고 정한다. 값은 task graph 가 정해진 뒤에 읽어야 한다.
+        org.gradle.api.provider.Provider<Boolean> publishing = detectPublishing(project);
 
         /*
          * ========================================================================
@@ -643,11 +634,10 @@ public class S2BuildUtils {
         if (enableShadowIntegration) {
             // [Shadow 모드] Fat JAR 생성 및 Publish 연동
             // 타이밍 이슈 해결을 위해 내부에서 afterEvaluate를 사용하며, 이 리스너 안에서 라이선스를 재수집
-            configureShadowIntegration(project, isBuildTask, isAnyPublish, archiveBaseName, version,
-                    combinedExtraFiles);
+            configureShadowIntegration(project, publishing, archiveBaseName, version, combinedExtraFiles);
         } else {
             // [Standard 모드] 기본 JAR 생성 (Fat JAR 선택적 생성)
-            configureStandardMode(project, isAnyPublish, version, combinedExtraFiles);
+            configureStandardMode(project, publishing, version, combinedExtraFiles);
         }
 
         /*
@@ -679,6 +669,36 @@ public class S2BuildUtils {
         if (enableShadowPub) {
             configurePublishingForShadow(project);
         }
+    }
+
+    /**
+     * Whether this build publishes, judged by the tasks that will actually run, not only by the names typed on the command
+     * line: an abbreviated name ({@code pMJPTOR}) or a task depending on a publish task ({@code release}) publishes too.
+     * Read the value after the task graph is ready.
+     * <p>
+     * <b>[한국어 설명]</b>
+     * </p>
+     * 이 빌드가 배포를 하는지 판단합니다. 명령에 적은 이름뿐 아니라 실제로 실행할 태스크를 봅니다: 축약 이름({@code pMJPTOR})이나 publish
+     * 태스크에 의존하는 태스크({@code release})도 배포입니다. 값은 task graph 가 정해진 뒤에 읽어야 합니다.
+     *
+     * @param project The Gradle project instance | Gradle 프로젝트 객체
+     * @return {@code true} when publishing | 배포하면 {@code true}
+     */
+    private static org.gradle.api.provider.Provider<Boolean> detectPublishing(Project project) {
+        // 'publish'가 포함된 태스크(publishing)인지 확인 (단순 메타데이터 생성 제외)
+        boolean byName = project.getGradle().getStartParameter().getTaskNames().stream().anyMatch(name -> {
+            String lowerName = name.toLowerCase(Locale.ROOT);
+            return lowerName.contains("publish") && !lowerName.contains("metadata");
+        });
+        org.gradle.api.provider.Property<Boolean> publishing = project.getObjects().property(Boolean.class);
+        publishing.set(byName);
+        project.getGradle().getTaskGraph().whenReady(graph -> {
+            if (graph.getAllTasks().stream()
+                    .anyMatch(org.gradle.api.publish.maven.tasks.AbstractPublishToMaven.class::isInstance)) {
+                publishing.set(true);
+            }
+        });
+        return publishing;
     }
 
     /**
@@ -1185,74 +1205,44 @@ public class S2BuildUtils {
      * Shadow 통합 설정을 수행합니다 (Fat JAR 및 Publishing).
      *
      * @param project            The Gradle project instance | Gradle 프로젝트 객체
-     * @param isBuildTask        Whether it's a build/assemble task | 빌드 태스크 여부
-     * @param isAnyPublish       Whether it's a publishing task | 배포 태스크 여부
+     * @param publishing         Whether this build publishes | 배포 여부
      * @param archiveBaseName    Archive base name | 아카이브 베이스 이름
      * @param version            Version string | 버전 문자열
      * @param combinedExtraFiles Files to include in the JAR | 포함할 추가 파일 세트
      */
-    private static void configureShadowIntegration(Project project, boolean isBuildTask, boolean isAnyPublish,
-            String archiveBaseName, String version, Set<String> combinedExtraFiles) {
-        try {
-            // 서브프로젝트 속성 로드 완료 후 라이선스 재수집 및 병합
-            org.gradle.api.Task shadowTask = project.getTasks().findByName("shadowJar");
-            if (shadowTask == null) {
-                warn(project, "⚠️  [Shadow] shadowJar 태스크를 찾을 수 없습니다.", "⚠️  [Shadow] shadowJar task not found.");
-                return;
-            }
-
-            Object shadowExtension = project.getExtensions().findByName("shadow");
-            // shadowExtension은 null일 수도 있음 (Shadow 9.x 일부 버전 등)
-
-            // Shadow JAR 상세 설정 분기
-            if (isBuildTask && !isAnyPublish) {
-                // [빌드 모드]: Fat JAR 생성 (Shaded + All Dependencies)
-                configureShadowForBuild(project, shadowTask, shadowExtension, archiveBaseName, version,
-                        combinedExtraFiles);
-            } else if (isAnyPublish) {
-                // [배포 모드]: Standard JAR 생성, 구현체만 Shaded (pom 의존성을 위해)
-                configureShadowForPublish(project, shadowTask, shadowExtension, archiveBaseName, version,
-                        combinedExtraFiles);
-            }
-
-            // 7. Shadow JAR 검증 태스크 등록 (사용자 설정 시) - 모든 모드 공통
-            registerTestArtifactTask(project, shadowTask);
-
-            // Shadow 플러그인의 startShadowScripts가 shadowJar를 사용하도록 자동 설정 보완
-            if (shadowExtension != null && project.getPluginManager().hasPlugin("application")) {
-                try {
-                    java.lang.reflect.Method getApplicationMethod = shadowExtension.getClass()
-                            .getMethod("getApplication");
-                    Object applicationExtension = getApplicationMethod.invoke(shadowExtension);
-                    if (applicationExtension != null) {
-                        project.getLogger().debug("✅ [Shadow] application 확장 감지됨 - startShadowScripts -> shadowJar");
-                    }
-                } catch (NoSuchMethodException ignored) {
-                    // ignore
-                }
-            }
-
-            // 8. [Shadow] Outgoing Artifact 교체 (Project Dependency용)
-            // 만약 이 프로젝트가 'shadedPackagePrefix'를 가지고 있다면,
-            // 다른 프로젝트가 이 프로젝트를 의존성으로 참조할 때 Standard JAR 대신 Shadow JAR를 가져가도록 설정한다.
-            if (shadedPackagePrefix(project) != null) {
-                project.getLogger()
-                        .lifecycle("🔧 [Shadow] Outgoing Artifact를 Shadow JAR로 교체합니다. (Project Dependencies용)");
-
-                // Helper to replace artifacts
-                org.gradle.api.Action<org.gradle.api.artifacts.Configuration> replaceArtifact = conf -> {
-                    conf.getOutgoing().getArtifacts().clear();
-                    conf.getOutgoing().artifact(shadowTask);
-                };
-
-                project.getConfigurations().named("apiElements").configure(replaceArtifact);
-                project.getConfigurations().named("runtimeElements").configure(replaceArtifact);
-            }
-
-        } catch (Exception e) {
-            project.getLogger().warn("⚠️  [Shadow] Shadow 플러그인 설정 중 오류: " + e.getMessage());
-            e.printStackTrace();
+    private static void configureShadowIntegration(Project project,
+            org.gradle.api.provider.Provider<Boolean> publishing, String archiveBaseName, String version,
+            Set<String> combinedExtraFiles) {
+        org.gradle.api.Task shadowTask = project.getTasks().findByName("shadowJar");
+        if (shadowTask == null) {
+            warn(project, "⚠️  [Shadow] shadowJar 태스크를 찾을 수 없습니다.", "⚠️  [Shadow] shadowJar task not found.");
+            return;
         }
+
+        if (shadowTask instanceof com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar shadowJar) {
+            configureShadowJar(project, shadowJar, publishing, archiveBaseName, version, combinedExtraFiles);
+        } else {
+            warn(project, "⚠️ [Shadow] 태스크가 ShadowJar 타입이 아닙니다. 설정이 무시될 수 있습니다.",
+                    "⚠️ [Shadow] Task is not of type ShadowJar. Settings may be ignored.");
+        }
+
+        // 7. Shadow JAR 검증 태스크 등록 (사용자 설정 시) - 모든 모드 공통
+        registerTestArtifactTask(project, shadowTask);
+
+        // 8. [Shadow] Outgoing Artifact 교체 (Project Dependency용)
+        // 만약 이 프로젝트가 'shadedPackagePrefix'를 가지고 있다면,
+        // 다른 프로젝트가 이 프로젝트를 의존성으로 참조할 때 Standard JAR 대신 Shadow JAR를 가져가도록 설정한다.
+        info(project, "🔧 [Shadow] Outgoing Artifact를 Shadow JAR로 교체합니다. (Project Dependencies용)",
+                "🔧 [Shadow] Replacing the outgoing artifact with the Shadow JAR (for project dependencies).");
+
+        // Helper to replace artifacts
+        org.gradle.api.Action<org.gradle.api.artifacts.Configuration> replaceArtifact = conf -> {
+            conf.getOutgoing().getArtifacts().clear();
+            conf.getOutgoing().artifact(shadowTask);
+        };
+
+        project.getConfigurations().named("apiElements").configure(replaceArtifact);
+        project.getConfigurations().named("runtimeElements").configure(replaceArtifact);
     }
 
     /**
@@ -1266,45 +1256,44 @@ public class S2BuildUtils {
      * </p>
      *
      * @param project            The Gradle project instance | Gradle 프로젝트 객체
-     * @param isAnyPublish       Whether it's a publishing task | 배포 태스크 여부
+     * @param publishing         Whether this build publishes | 배포 여부
      * @param version            Version string | 버전 문자열
      * @param combinedExtraFiles Files to include in the JAR | 포함할 추가 파일 세트
      */
-    private static void configureStandardMode(Project project, boolean isAnyPublish, String version,
-            Set<String> combinedExtraFiles) {
+    private static void configureStandardMode(Project project, org.gradle.api.provider.Provider<Boolean> publishing,
+            String version, Set<String> combinedExtraFiles) {
         // Fat JAR 생성 여부 결정 (배포 시에는 항상 Standard JAR)
-        boolean buildFatJar;
         Object buildFatJarSetting = setting(project, "buildFatJar");
-        if (buildFatJarSetting != null) {
-            buildFatJar = isTrue(buildFatJarSetting);
+        final boolean fatJarWanted = buildFatJarSetting == null || isTrue(buildFatJarSetting);
+        final org.gradle.api.provider.Provider<Boolean> buildFatJar = publishing.map(publish -> fatJarWanted && !publish);
 
+        project.getGradle().getTaskGraph().whenReady(graph -> {
             // [안전장치] 배포(publish) 중에는 사용자가 buildFatJar=true를 명시하더라도 강제로 무시한다.
             // Fat JAR를 그대로 배포하면 POM에는 implementation 의존성이 runtime scope로 남아있는 채로
             // 전이 의존성이 전파되는데, JAR 안에도 동일 클래스가 포함되어 있어 소비자 클래스패스에서
             // 클래스 중복/충돌이 발생할 수 있다.
-            if (buildFatJar && isAnyPublish) {
+            if (buildFatJarSetting != null && fatJarWanted && publishing.get()) {
                 warn(
                         project,
                         "⚠️ [Packaging] 배포(publish) 중에는 'buildFatJar=true' 설정이 무시되고 Standard JAR로 강제 전환됩니다. " +
                                 "Fat JAR를 배포하면 POM의 전이 의존성과 겹쳐 소비자 클래스패스에서 클래스 중복이 발생할 수 있습니다.",
                         "⚠️ [Packaging] 'buildFatJar=true' is ignored during publishing and forced to Standard JAR. " +
                                 "Publishing a Fat JAR alongside POM transitive dependencies can cause duplicate classes on consumers' classpath.");
-                buildFatJar = false;
             }
-        } else {
-            buildFatJar = !isAnyPublish;
-        }
-
-        if (buildFatJar) {
-            project.getLogger().lifecycle("🚀 [Packaging] Mode: Fat JAR (Includes all dependencies)");
-        } else {
-            project.getLogger().lifecycle("🚀 [Packaging] Mode: Standard JAR (Dependencies excluded for publishing)");
-        }
-
-        final boolean finalBuildFatJar = buildFatJar;
+            if (buildFatJar.get()) {
+                project.getLogger().lifecycle("🚀 [Packaging] Mode: Fat JAR (Includes all dependencies)");
+                // 합친 의존성에 Multi-Release JAR(예: jsch 의 META-INF/versions/15 EdDSA 구현)가 있으면 이 표시가 있어야
+                // JVM 이 버전별 클래스를 쓴다. 없으면 기본 클래스만 쓰여 기능이 조용히 빠진다(jsch: ed25519 키 로그인 실패).
+                // 버전별 폴더가 없는 JAR 에는 아무 영향이 없다.
+                project.getTasks().named("jar", Jar.class)
+                        .configure(task -> task.manifest(manifest -> manifest.attributes(Map.of("Multi-Release", "true"))));
+            } else {
+                project.getLogger().lifecycle("🚀 [Packaging] Mode: Standard JAR (Dependencies excluded for publishing)");
+            }
+        });
 
         // Dependency license files, kept per dependency so none is dropped as a duplicate | 의존성 라이선스 파일을 의존성별로 보존 (중복으로 버려지지 않도록)
-        final var dependencyNotices = finalBuildFatJar ? registerDependencyNoticesTask(project) : null;
+        final var dependencyNotices = fatJarWanted ? registerDependencyNoticesTask(project, buildFatJar) : null;
 
         project.getTasks().named("jar", Jar.class).configure(task -> {
             // [Fix] Gradle 9.2.1+ Implicit Dependency Error 해결
@@ -1314,51 +1303,20 @@ public class S2BuildUtils {
                     .getByName("runtimeClasspath");
             task.dependsOn(runtimeConfig);
 
-            if (finalBuildFatJar) {
-                project.getLogger().lifecycle("📦 Building Fat JAR (including dependencies)");
-
+            if (fatJarWanted) {
                 // Gradle의 증분 빌드를 위해 입력 파일(Inputs)로도 명시합니다.
                 task.getInputs().files(runtimeConfig);
 
-                task.from(
-                        project.getConfigurations().getByName("runtimeClasspath")
-                                .getIncoming()
-                                .getArtifacts()
-                                .getResolvedArtifacts()
-                                .map(artifactResults -> {
-                                    Set<String> excludes = getTransitiveDependenciesOfLocalProjects(project);
-                                    List<Object> sources = new ArrayList<>();
-
-                                    for (ResolvedArtifactResult artifact : artifactResults) {
-                                        ComponentIdentifier id = artifact.getId().getComponentIdentifier();
-                                        String idStr = null;
-
-                                        if (id instanceof ModuleComponentIdentifier) {
-                                            ModuleComponentIdentifier mid = (ModuleComponentIdentifier) id;
-                                            idStr = mid.getGroup() + ":" + mid.getModule();
-                                        } else if (id instanceof ProjectComponentIdentifier) {
-                                            // 프로젝트 의존성의 경우, 로컬 프로젝트의 전이 의존성에서 제외되지 않으므로 포함
-                                            // 필요한 경우 여기서 추가 로직 수행
-                                        }
-
-                                        if (idStr == null || !excludes.contains(idStr)) {
-                                            File file = artifact.getFile();
-                                            // License files of dependencies go to META-INF/licenses/<module>/ instead, so they neither
-                                            // replace this project's own (licenses/NOTICE, README.md) nor each other (META-INF/LICENSE.txt)
-                                            // | 의존성 라이선스 파일은 META-INF/licenses/<module>/ 로 옮겨, 이 프로젝트 파일이나 서로를 덮지 않게 함
-                                            sources.add(file.isDirectory()
-                                                    ? project.fileTree(file, tree -> tree.exclude(DEPENDENCY_NOTICE_PATTERNS))
-                                                    : project.zipTree(file).matching(tree -> tree.exclude(DEPENDENCY_NOTICE_PATTERNS)));
-                                        } else {
-                                            project.getLogger()
-                                                    .debug("   🚫 [FatJar] Skipping duplicated dependency: " + idStr);
-                                        }
-                                    }
-                                    return sources;
-                                }));
-                task.into("META-INF/licenses", spec -> spec.from(dependencyNotices));
-            } else {
-                project.getLogger().lifecycle("📦 Building standard JAR (dependencies separate)");
+                var incoming = runtimeConfig.getIncoming();
+                task.from(incoming.getArtifacts().getResolvedArtifacts()
+                        .zip(incoming.getResolutionResult().getRootComponent(),
+                                (artifacts, root) -> buildFatJar.get() ? fatJarSources(project, artifacts, root)
+                                        : List.of()));
+                task.into("META-INF/licenses", spec -> {
+                    spec.from(dependencyNotices);
+                    spec.exclude(details -> !buildFatJar.get());
+                    spec.setIncludeEmptyDirs(false);
+                });
             }
 
             // 추가 파일 포함
@@ -1369,13 +1327,104 @@ public class S2BuildUtils {
 
             // Manifest 설정
             applyManifest(task, project, version);
-            if (finalBuildFatJar) {
-                // 합친 의존성에 Multi-Release JAR(예: jsch 의 META-INF/versions/15 EdDSA 구현)가 있으면 이 표시가 있어야
-                // JVM 이 버전별 클래스를 쓴다. 없으면 기본 클래스만 쓰여 기능이 조용히 빠진다(jsch: ed25519 키 로그인 실패).
-                // 버전별 폴더가 없는 JAR 에는 아무 영향이 없다.
-                task.manifest(manifest -> manifest.attributes(Map.of("Multi-Release", "true")));
-            }
         });
+    }
+
+    /**
+     * The dependency contents merged into the Fat JAR, in classpath order.
+     * <p>
+     * Every resolved dependency is merged. The JAR of a local project may be a Fat JAR itself and carry its own copy of a
+     * library; when this project resolved that library to another version, the copy is left out so the resolved version wins.
+     * </p>
+     * <p>
+     * <b>[한국어 설명]</b>
+     * </p>
+     * Fat JAR 에 합칠 의존성 내용을 클래스패스 순서대로 반환합니다.
+     * <p>
+     * 해석된 의존성은 모두 합칩니다. 로컬 프로젝트의 JAR 는 그 자체가 Fat JAR 라 라이브러리 사본을 담고 있을 수 있는데, 이 프로젝트가 그
+     * 라이브러리를 다른 버전으로 해석했으면 사본을 빼서 해석된 버전이 들어가게 합니다.
+     * </p>
+     *
+     * @param project   The Gradle project instance | Gradle 프로젝트 객체
+     * @param artifacts Resolved runtime artifacts | 해석된 런타임 아티팩트
+     * @param root      Root of the resolution result | 해석 결과의 루트
+     * @return File trees to merge | 합칠 파일 트리
+     */
+    private static List<Object> fatJarSources(Project project, Set<ResolvedArtifactResult> artifacts,
+            org.gradle.api.artifacts.result.ResolvedComponentResult root) {
+        Set<String> changedModules = modulesResolvedToAnotherVersion(root);
+        Set<String> resolvedEntries = new HashSet<>();
+        for (ResolvedArtifactResult artifact : artifacts) {
+            if (artifact.getId().getComponentIdentifier() instanceof ModuleComponentIdentifier module
+                    && changedModules.contains(module.getGroup() + ":" + module.getModule())) {
+                addLibraryEntries(artifact.getFile(), resolvedEntries);
+            }
+        }
+
+        List<Object> sources = new ArrayList<>();
+        for (ResolvedArtifactResult artifact : artifacts) {
+            File file = artifact.getFile();
+            boolean localProject = artifact.getId().getComponentIdentifier() instanceof ProjectComponentIdentifier;
+            // License files of dependencies go to META-INF/licenses/<module>/ instead, so they neither
+            // replace this project's own (licenses/NOTICE, README.md) nor each other (META-INF/LICENSE.txt)
+            // | 의존성 라이선스 파일은 META-INF/licenses/<module>/ 로 옮겨, 이 프로젝트 파일이나 서로를 덮지 않게 함
+            org.gradle.api.file.FileTree tree = file.isDirectory() ? project.fileTree(file) : project.zipTree(file);
+            sources.add(tree.matching(filter -> {
+                filter.exclude(DEPENDENCY_NOTICE_PATTERNS);
+                if (localProject && !resolvedEntries.isEmpty()) {
+                    filter.exclude(details -> !details.isDirectory()
+                            && resolvedEntries.contains(details.getRelativePath().getPathString()));
+                }
+            }));
+        }
+        return sources;
+    }
+
+    /** Modules ({@code group:name}) some component asked for in another version than the resolved one | 요청한 버전과 다른 버전으로 해석된 모듈 */
+    private static Set<String> modulesResolvedToAnotherVersion(
+            org.gradle.api.artifacts.result.ResolvedComponentResult root) {
+        Set<String> modules = new HashSet<>();
+        Set<org.gradle.api.artifacts.result.ResolvedComponentResult> visited = new HashSet<>();
+        var queue = new java.util.ArrayDeque<org.gradle.api.artifacts.result.ResolvedComponentResult>();
+        queue.add(root);
+        while (!queue.isEmpty()) {
+            var component = queue.poll();
+            if (!visited.add(component)) {
+                continue;
+            }
+            for (var dependency : component.getDependencies()) {
+                if (!(dependency instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult resolved)) {
+                    continue;
+                }
+                queue.add(resolved.getSelected());
+                if (resolved.getSelected().getId() instanceof ModuleComponentIdentifier selected
+                        && !(resolved
+                                .getRequested() instanceof org.gradle.api.artifacts.component.ModuleComponentSelector requested
+                                && selected.getVersion().equals(requested.getVersion()))) {
+                    modules.add(selected.getGroup() + ":" + selected.getModule());
+                }
+            }
+        }
+        return modules;
+    }
+
+    /**
+     * Adds the paths of a library's classes and resources. Root files and {@code META-INF} (except {@code META-INF/versions})
+     * are left out: other libraries and the project itself use the same paths there
+     * | 라이브러리의 클래스·리소스 경로를 담는다. 루트 파일과 {@code META-INF}({@code META-INF/versions} 제외)는 다른 라이브러리나 프로젝트도 같은 경로를 쓰므로 뺀다
+     */
+    private static void addLibraryEntries(File archive, Set<String> entries) {
+        if (!archive.isFile()) {
+            return;
+        }
+        try (var zip = new java.util.zip.ZipFile(archive)) {
+            zip.stream().filter(entry -> !entry.isDirectory()).map(ZipEntry::getName)
+                    .filter(name -> name.contains("/")
+                            && (!name.startsWith("META-INF/") || name.startsWith("META-INF/versions/")))
+                    .forEach(entries::add);
+        } catch (IOException e) {
+            throw new org.gradle.api.GradleException("Failed to read " + archive, e);
+        }
     }
 
     /**
@@ -1412,20 +1461,17 @@ public class S2BuildUtils {
      * {@code META-INF/licenses/} 아래에 넣습니다. 같은 경로({@code licenses/NOTICE}, {@code META-INF/LICENSE.txt})의 파일이 먼저 들어온
      * 쪽만 남고 조용히 버려지던 문제를 막습니다.
      */
-    private static org.gradle.api.tasks.TaskProvider<org.gradle.api.Task> registerDependencyNoticesTask(Project project) {
+    private static org.gradle.api.tasks.TaskProvider<org.gradle.api.Task> registerDependencyNoticesTask(Project project,
+            org.gradle.api.provider.Provider<Boolean> buildFatJar) {
         var runtimeConfig = project.getConfigurations().getByName("runtimeClasspath");
         var outputDir = project.getLayout().getBuildDirectory().dir("tmp/dependencyNotices");
         // Resolved lazily: name → archive for each bundled dependency | 지연 계산: 포함되는 의존성별 이름 → 아카이브
         var archives = runtimeConfig.getIncoming().getArtifacts().getResolvedArtifacts().map(results -> {
-            Set<String> excludes = getTransitiveDependenciesOfLocalProjects(project);
             Map<String, File> byName = new java.util.LinkedHashMap<>();
             for (ResolvedArtifactResult artifact : results) {
                 ComponentIdentifier id = artifact.getId().getComponentIdentifier();
                 String name;
                 if (id instanceof ModuleComponentIdentifier mid) {
-                    if (excludes.contains(mid.getGroup() + ":" + mid.getModule())) {
-                        continue;
-                    }
                     name = byName.containsKey(mid.getModule()) ? mid.getGroup() + "." + mid.getModule() : mid.getModule();
                 } else if (id instanceof ProjectComponentIdentifier pid) {
                     name = pid.getProjectName();
@@ -1440,6 +1486,7 @@ public class S2BuildUtils {
             task.setDescription("Copies license files of bundled dependencies for the Fat JAR.");
             task.getInputs().files(runtimeConfig);
             task.getOutputs().dir(outputDir);
+            task.onlyIf(t -> buildFatJar.get());
             task.doLast(t -> {
                 var out = outputDir.get().getAsFile().toPath();
                 try {
@@ -1599,8 +1646,8 @@ public class S2BuildUtils {
      * <p>
      * <b>결정 로직:</b>
      * <ol>
-     * <li><b>Maven Central (OSSRH):</b> 무조건 생성 (true)</li>
-     * <li><b>User Override:</b> {@code project.ext.enableSourceJar}가 이미 true이면 (true)</li>
+     * <li><b>Maven Central (OSSRH):</b> 무조건 생성 (true) — {@code CentralPortal} 리포지토리가 있는 프로젝트의 {@code publish} 포함</li>
+     * <li><b>User Override:</b> 루트의 {@code ext.enableSourceJar}를 직접 지정했으면 그 값</li>
      * <li><b>Remote Publish:</b> GitHub Packages인 경우 Private 리포지토리면 (true), Public이면 (false)</li>
      * <li><b>Local Build:</b> 안전한 태스크(assemble, build, 등) 실행 시 (true)</li>
      * </ol>
@@ -1621,25 +1668,34 @@ public class S2BuildUtils {
             info(project, "🌍 [설정] Maven Central 배포가 감지되었습니다. 소스 JAR 생성을 강제 활성화합니다.",
                     "🌍 [Config] Maven Central publish detected. Forcing Source JAR generation.");
             rootProject.getExtensions().getExtraProperties().set("enableSourceJar", true);
+            rootProject.getExtensions().getExtraProperties().set(SOURCE_JAR_COMPUTED_KEY, true);
+            return true;
+        }
+
+        // 대상을 적지 않은 publish 는 모든 리포지토리로 올라가므로 CentralPortal 이 있으면 Central 배포이기도 하다.
+        // 다른 프로젝트는 Central 에 올리지 않을 수 있으므로 루트 설정에는 저장하지 않는다
+        if (hasCentralPortal(project)
+                && taskNames.stream().anyMatch(name -> name.substring(name.lastIndexOf(':') + 1).equals("publish"))) {
             return true;
         }
 
         // 2. 기존 설정 확인 (이미 true로 설정되어 있으면 유지)
-        if (rootProject.getExtensions().getExtraProperties().has("enableSourceJar")) {
-            Object existingVal = rootProject.getExtensions().getExtraProperties().get("enableSourceJar");
-            if (Boolean.TRUE.equals(existingVal) || "true".equalsIgnoreCase(String.valueOf(existingVal))) {
-                // 이미 활성화된 상태라면 유지
-                return true;
-            }
+        var rootExtra = rootProject.getExtensions().getExtraProperties();
+        if (rootExtra.has("enableSourceJar") && isTrue(rootExtra.get("enableSourceJar"))) {
+            // 이미 활성화된 상태라면 유지
+            return true;
+        }
+        if (Boolean.FALSE.equals(userSourceJarSetting(rootProject))) {
+            // 사용자가 직접 false 로 지정함
+            return false;
         }
 
         // 3. Remote Publish 여부 확인
-        boolean isAnyPublish = taskNames.stream().anyMatch(name -> name.toLowerCase().contains("publish"));
-        boolean isLocalPublish = taskNames.stream().anyMatch(name -> name.toLowerCase().contains("mavenlocal"));
-        boolean isRemotePublish = isAnyPublish && !isLocalPublish;
+        boolean isRemotePublish = isRemotePublishRequested(taskNames);
 
-        boolean enableSourceJar = false;
-        String reason = "";
+        boolean enableSourceJar;
+        String reasonKo;
+        String reasonEn;
 
         if (isRemotePublish) {
             // GitHub Packages 등의 원격 배포
@@ -1651,33 +1707,139 @@ public class S2BuildUtils {
                 boolean isPrivate = GitHubPackagesClient.isRepoPrivate(repoBaseUrl, githubToken);
                 if (isPrivate) {
                     enableSourceJar = true;
-                    reason = "비공개 리포지토리 (Private Repository)";
+                    reasonKo = "비공개 리포지토리";
+                    reasonEn = "private repository";
                 } else {
                     enableSourceJar = false;
-                    reason = "공개 리포지토리 (Public Repository) - 소스 비공개";
+                    reasonKo = "공개 리포지토리 - 소스 비공개";
+                    reasonEn = "public repository, sources are not published";
                 }
             } else {
                 // 정보가 없으면 기본적으로 생성 안 함 (안전하게)
                 enableSourceJar = false;
-                reason = "리포지토리 정보 부족";
+                reasonKo = "리포지토리 정보 부족";
+                reasonEn = "repository information is missing";
             }
         } else {
             // 4. 로컬 빌드/테스트
             // 사용자의 요청으로 로컬 빌드 시에는 무조건 소스 JAR 생성 활성화
             enableSourceJar = true;
-            reason = "로컬 빌드 시 항상 생성 (User Request)";
+            reasonKo = "로컬 빌드 시 항상 생성";
+            reasonEn = "always generated for local builds";
         }
 
         // 결과 저장 및 로깅
-        rootProject.getExtensions().getExtraProperties().set("enableSourceJar", enableSourceJar);
+        rootExtra.set("enableSourceJar", enableSourceJar);
+        rootExtra.set(SOURCE_JAR_COMPUTED_KEY, enableSourceJar);
 
         if (enableSourceJar) {
-            info(project, "📦 [설정] 소스 JAR 생성 활성화: " + reason, "📦 [Config] Source JAR generation enabled: " + reason);
+            info(project, "📦 [설정] 소스 JAR 생성 활성화: " + reasonKo,
+                    "📦 [Config] Source JAR generation enabled: " + reasonEn);
         } else {
-            info(project, "🚫 [설정] 소스 JAR 생성 비활성화: " + reason, "🚫 [Config] Source JAR generation disabled: " + reason);
+            info(project, "🚫 [설정] 소스 JAR 생성 비활성화: " + reasonKo,
+                    "🚫 [Config] Source JAR generation disabled: " + reasonEn);
         }
 
         return enableSourceJar;
+    }
+
+    /** What {@link #determineSourceJarStatus(Project)} stored in {@code enableSourceJar}, to tell it from the user's value | 계산해 저장한 값 (사용자가 지정한 값과 구분) */
+    private static final String SOURCE_JAR_COMPUTED_KEY = "__s2BuildSupport_sourceJarComputed";
+
+    /** Set while the sources JAR was left out, so it is reconsidered when a repository is added | 소스 JAR 를 뺀 상태 표시 (리포지토리가 추가되면 다시 판단) */
+    private static final String SOURCE_JAR_PENDING_KEY = "__s2BuildSupport_sourceJarPending";
+
+    /** The {@code enableSourceJar} the user set on the root project, or null | 사용자가 루트에 직접 지정한 값, 없으면 null */
+    private static Boolean userSourceJarSetting(Project rootProject) {
+        var extra = rootProject.getExtensions().getExtraProperties();
+        if (!extra.has("enableSourceJar") || extra.get("enableSourceJar") == null) {
+            return null;
+        }
+        boolean value = isTrue(extra.get("enableSourceJar"));
+        boolean computed = extra.has(SOURCE_JAR_COMPUTED_KEY)
+                && Boolean.valueOf(value).equals(extra.get(SOURCE_JAR_COMPUTED_KEY));
+        return computed ? null : value;
+    }
+
+    /** Whether a requested task name publishes somewhere other than the local Maven repository | 로컬 Maven 저장소가 아닌 곳으로 배포하는 이름이 있는지 */
+    private static boolean isRemotePublishRequested(List<String> taskNames) {
+        return taskNames.stream().map(name -> name.toLowerCase(Locale.ROOT))
+                .anyMatch(name -> name.contains("publish") && !name.contains("mavenlocal"));
+    }
+
+    private static boolean hasCentralPortal(Project project) {
+        var publishing = project.getExtensions().findByType(org.gradle.api.publish.PublishingExtension.class);
+        return publishing != null && publishing.getRepositories().findByName("CentralPortal") != null;
+    }
+
+    /**
+     * Decides again whether to add the sources JAR once a repository is declared: {@link #configurePublishArtifacts(Project)}
+     * may run before the repository is known, and would then leave the sources out for lack of information.
+     * <p>
+     * <b>[한국어 설명]</b>
+     * </p>
+     * 리포지토리가 선언된 뒤 소스 JAR 생성 여부를 다시 판단합니다. {@link #configurePublishArtifacts(Project)}가 리포지토리보다 먼저 불리면
+     * 정보가 없어 소스 JAR 를 빼기 때문입니다.
+     *
+     * @param project The Gradle project instance | Gradle 프로젝트 객체
+     */
+    private static void reconsiderSourcesJar(Project project) {
+        var extra = project.getExtensions().getExtraProperties();
+        if (extra.has(SOURCE_JAR_PENDING_KEY) && isTrue(extra.get(SOURCE_JAR_PENDING_KEY))
+                && determineSourceJarStatus(project)) {
+            project.getExtensions().getByType(org.gradle.api.plugins.JavaPluginExtension.class).withSourcesJar();
+            extra.set(SOURCE_JAR_PENDING_KEY, false);
+        }
+    }
+
+    /**
+     * Stops a publish whose sources JAR decision does not fit where it really goes. The decision is made from the typed task
+     * names, before the tasks to run are known, so an abbreviated name or a task depending on a publish task can be missed.
+     * <p>
+     * <b>[한국어 설명]</b>
+     * </p>
+     * 소스 JAR 판단이 실제 배포 대상과 맞지 않으면 배포를 멈춥니다. 판단은 실행할 태스크가 정해지기 전에 명령에 적은 이름으로 하므로, 축약
+     * 이름이나 publish 태스크에 의존하는 태스크는 놓칠 수 있습니다.
+     *
+     * @param project The Gradle project instance | Gradle 프로젝트 객체
+     * @param graph   The tasks to run | 실행할 태스크
+     */
+    private static void checkSourcesJarDecision(Project project, org.gradle.api.execution.TaskExecutionGraph graph) {
+        List<org.gradle.api.publish.maven.tasks.PublishToMavenRepository> publishTasks = graph.getAllTasks().stream()
+                .filter(task -> task.getProject() == project)
+                .filter(org.gradle.api.publish.maven.tasks.PublishToMavenRepository.class::isInstance)
+                .map(org.gradle.api.publish.maven.tasks.PublishToMavenRepository.class::cast)
+                .filter(task -> task.getRepository() != null && !task.getPublication().getArtifacts().isEmpty())
+                .toList();
+        // Central 에도 올리면 소스가 어차피 공개되므로 다른 리포지토리는 확인하지 않는다
+        boolean toCentral = publishTasks.stream().anyMatch(task -> "CentralPortal".equals(task.getRepository().getName()));
+        for (var publish : publishTasks) {
+            boolean hasSources = publish.getPublication().getArtifacts().stream()
+                    .anyMatch(artifact -> "sources".equals(artifact.getClassifier()));
+            if ("CentralPortal".equals(publish.getRepository().getName())) {
+                if (!hasSources) {
+                    throw new org.gradle.api.GradleException(isKorean()
+                            ? "❌ [배포] Maven Central 은 소스 JAR 가 필요한데 " + publish.getPath()
+                                    + " 에 없습니다. publishToMavenCentral 처럼 Central 이 들어간 태스크 이름을 줄이지 말고 실행하세요."
+                            : "❌ [Publishing] Maven Central requires a sources JAR, but " + publish.getPath()
+                                    + " has none. Run a task whose full name contains Central, such as publishToMavenCentral.");
+                }
+                continue;
+            }
+            java.net.URI url = publish.getRepository().getUrl();
+            if (hasSources && !toCentral && "maven.pkg.github.com".equals(url.getHost())
+                    && !isRemotePublishRequested(project.getGradle().getStartParameter().getTaskNames())
+                    && !Boolean.TRUE.equals(userSourceJarSetting(project.getRootProject()))
+                    && !GitHubPackagesClient.isRepoPrivate(url.toString(), java.util.Objects
+                            .toString(project.getRootProject().findProperty("GITHUB_TOKEN"), null))) {
+                throw new org.gradle.api.GradleException(isKorean()
+                        ? "❌ [배포] 비공개로 확인되지 않은 리포지토리(" + url + ")에 소스 JAR 가 올라가게 되어 멈춥니다. publish 가 들어간 태스크 이름을 "
+                                + "줄이지 말고 실행하거나, 의도한 것이면 루트에 ext.enableSourceJar = true 를 지정하세요."
+                        : "❌ [Publishing] Stopped: the sources JAR would go to a repository not known to be private (" + url
+                                + "). Run the full task name containing publish, or set ext.enableSourceJar = true on the root "
+                                + "project if this is intended.");
+            }
+        }
     }
 
     /**
@@ -2228,14 +2390,21 @@ public class S2BuildUtils {
     }
 
     /**
-     * Configures Shadow plugin for Build mode.
+     * Configures the {@code shadowJar} task: dependencies are merged and relocated under {@code shadedPackagePrefix}.
+     * When publishing, {@code api} dependencies stay out of the JAR (they go to the POM); otherwise they are merged too.
+     * <p>
+     * The configuration is the same whatever task is run, so {@code check} and {@code testArtifact} verify the JAR that
+     * {@code build} makes. Resolving and scanning the dependencies waits until {@code shadowJar} is known to run.
+     * </p>
      * <p>
      * <b>[한국어 설명]</b>
      * </p>
-     * 빌드 시 Shadow 플러그인을 설정합니다 (Fat JAR 생성 및 의존성 쉐이딩).
-     *
-     * - Fat JAR 생성
-     * - implementation/runtimeOnly 의존성만 동적 쉐이딩
+     * {@code shadowJar} 태스크를 설정합니다: 의존성을 합치고 {@code shadedPackagePrefix} 아래로 재배치합니다. 배포할 때는 {@code api}
+     * 의존성을 JAR 에서 빼고(POM 에 들어감), 그 밖에는 함께 합칩니다.
+     * <p>
+     * 어떤 태스크를 실행해도 설정이 같으므로 {@code check}·{@code testArtifact} 가 {@code build} 와 같은 JAR 를 검증합니다. 의존성 해석과
+     * 스캔은 {@code shadowJar} 가 실제로 실행될 때만 합니다.
+     * </p>
      *
      * <p>
      * <b>[Conditional Relocation]</b><br>
@@ -2244,143 +2413,76 @@ public class S2BuildUtils {
      * </p>
      *
      * @param project         The Gradle project instance | Gradle 프로젝트 객체
-     * @param shadowTask      Shadow JAR task | Shadow JAR 태스크
-     * @param shadowExtension Shadow extension object | Shadow 확장 객체
+     * @param shadowJar       Shadow JAR task | Shadow JAR 태스크
+     * @param publishing      Whether this build publishes | 배포 여부
      * @param archiveBaseName Archive base name | 아카이브 기본 이름
      * @param version         Project version | 버전
      * @param extraFiles      Set of extra files to include | 추가 파일 목록
      */
-    private static void configureShadowForBuild(Project project, org.gradle.api.Task shadowTask,
-            Object shadowExtension, String archiveBaseName, String version, Set<String> extraFiles) {
-        try {
-            info(project, "🔧 [Shadow] 빌드 모드: Fat JAR 생성 및 의존성 동적 쉐이딩을 구성합니다.",
-                    "🔧 [Shadow] Build Mode: Configuring Fat JAR generation and dynamic dependency shading.");
+    private static void configureShadowJar(Project project,
+            com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar shadowJar,
+            org.gradle.api.provider.Provider<Boolean> publishing, String archiveBaseName, String version,
+            Set<String> extraFiles) {
+        // jar 태스크의 출력 경로를 분리하여 shadowJar와 파일명이 겹치지 않게 한다. (Classifier 대신 폴더 분리)
+        // 단, Gradle Plugin 프로젝트의 경우 메타데이터 유효성 검사 오류 방지를 위해 분리를 피한다.
+        boolean gradlePlugin = project.getPluginManager().hasPlugin("java-gradle-plugin");
+        if (!gradlePlugin) {
+            project.getTasks().named("jar", Jar.class, jar -> {
+                jar.getDestinationDirectory().set(project.getLayout().getBuildDirectory().dir("libs/original"));
+            });
+        }
 
-            if (!(shadowTask instanceof com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar)) {
-                warn(project, "⚠️ [Shadow] 태스크가 ShadowJar 타입이 아닙니다. 설정이 무시될 수 있습니다.",
-                        "⚠️ [Shadow] Task is not of type ShadowJar. Settings may be ignored.");
+        // shadowJar 태스크 설정: 메인 아티팩트 이름 사용
+        shadowJar.getArchiveBaseName().set(archiveBaseName);
+        // Gradle Plugin 프로젝트의 경우 메타데이터 충돌 방지를 위해 -shaded classifier 사용
+        shadowJar.getArchiveClassifier().set(gradlePlugin ? "shaded" : "");
+        shadowJar.mustRunAfter(project.getTasks().named("jar"));
+
+        // assemble이 shadowJar에 의존하도록 보장
+        project.getTasks().named("assemble").configure(assemble -> assemble.dependsOn(shadowJar));
+
+        // startShadowScripts 태스크 의존성 해결 (Lazy Configuration)
+        project.getTasks().configureEach(task -> {
+            if ("startShadowScripts".equals(task.getName())) {
+                task.dependsOn("jar");
+            }
+        });
+
+        org.gradle.api.artifacts.Configuration runtimeClasspath = project.getConfigurations()
+                .findByName("runtimeClasspath");
+        if (runtimeClasspath != null) {
+            shadowJar.getConfigurations().add(runtimeClasspath);
+        }
+
+        // 추가 파일 (licenses, META-INF, readme.md) 포함
+        includeExtraFiles(shadowJar, project, extraFiles);
+
+        applyManifest(shadowJar, project, version);
+
+        // 중복 파일 처리 전략
+        shadowJar.setDuplicatesStrategy(DuplicatesStrategy.EXCLUDE);
+
+        project.getGradle().getTaskGraph().whenReady(graph -> {
+            if (!graph.hasTask(shadowJar)) {
                 return;
             }
-            com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar shadowJar = (com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar) shadowTask;
-
-            // 로컬 프로젝트의 전이 의존성 제외 처리 (중복 방지)
-            excludeTransitiveDependenciesOfLocalProjects(project, shadowJar); // 0. 아티팩트 충돌 방지 및 실행 순서 제어
-            // jar 태스크의 출력 경로를 분리하여 shadowJar와 파일명이 겹치지 않게 한다. (Classifier 대신 폴더 분리)
-            // 단, Gradle Plugin 프로젝트의 경우 메타데이터 유효성 검사 오류 방지를 위해 분리를 피한다.
-            if (!project.getPluginManager().hasPlugin("java-gradle-plugin")) {
-                project.getTasks().named("jar", org.gradle.api.tasks.bundling.Jar.class, jar -> {
-                    jar.getDestinationDirectory().set(project.getLayout().getBuildDirectory().dir("libs/original"));
-                });
-            }
-
-            // shadowJar 태스크 설정: 메인 아티팩트 이름 사용
-            shadowJar.getArchiveBaseName().set(archiveBaseName);
-            // Gradle Plugin 프로젝트의 경우 메타데이터 충돌 방지를 위해 -shaded classifier 사용
-            if (project.getPluginManager().hasPlugin("java-gradle-plugin")) {
-                shadowJar.getArchiveClassifier().set("shaded");
+            if (publishing.get()) {
+                info(project, "🔧 [Shadow] 배포 모드: api 의존성은 JAR 에서 빼고 POM 에 넣습니다.",
+                        "🔧 [Shadow] Publishing Mode: api dependencies stay out of the JAR and go to the POM.");
+                Set<String> apiIds = getApiArtifactIDs(project);
+                // Spec을 통한 제외: Shadow는 내부적으로 ResolvedDependency를 사용하므로 Spec<ResolvedDependency>로 매칭
+                shadowJar.dependencies(spec -> spec.exclude(
+                        (org.gradle.api.specs.Spec<org.gradle.api.artifacts.ResolvedDependency>) dependency -> apiIds
+                                .contains(dependency.getModuleGroup() + ":" + dependency.getModuleName())));
+                info(project, "✅ [Shadow] API 의존성(전이 포함) " + apiIds.size() + "개를 Shadow JAR에서 제외했습니다.",
+                        "✅ [Shadow] Excluded " + apiIds.size()
+                                + " API dependencies (including transitive) from Shadow JAR.");
             } else {
-                shadowJar.getArchiveClassifier().set("");
+                info(project, "🔧 [Shadow] 빌드 모드: 모든 의존성을 JAR 에 합칩니다.",
+                        "🔧 [Shadow] Build Mode: Merging all dependencies into the JAR.");
             }
-            shadowJar.mustRunAfter(project.getTasks().named("jar"));
-
-            // assemble이 shadowJar에 의존하도록 보장
-            project.getTasks().named("assemble").configure(assemble -> assemble.dependsOn(shadowTask));
-
-            try {
-                // 0. startShadowScripts 태스크 의존성 해결 (Lazy Configuration)
-                project.getTasks().configureEach(task -> {
-                    if ("startShadowScripts".equals(task.getName())) {
-                        task.dependsOn("jar");
-                    }
-                });
-
-                // 1. 기본 설정 (Configurations) - FatJar 생성
-                org.gradle.api.artifacts.Configuration runtimeClasspath = project.getConfigurations()
-                        .findByName("runtimeClasspath");
-                if (runtimeClasspath != null) {
-                    // setConfigurations 대신 getConfigurations().add() 사용
-                    // ShadowJar의 configurations는 List<FileCollection> 타입임
-                    shadowJar.getConfigurations().add(runtimeClasspath);
-                    info(project, "✅ [Shadow] Configurations 설정을 통해 Fat JAR 모드를 활성화했습니다.",
-                            "✅ [Shadow] Fat JAR mode enabled via Configurations setting.");
-                }
-
-                // 2. 추가 파일 (licenses, META-INF, readme.md) 포함
-                if (extraFiles != null && !extraFiles.isEmpty()) {
-                    project.getLogger().lifecycle("📋 [Shadow JAR] Including extra files into " + shadowJar.getName());
-
-                    for (String filePath : extraFiles) {
-                        // 1. 프로젝트 기준 탐색
-                        File file = project.file(filePath);
-
-                        if (file.exists()) {
-                            String source = "projectDir";
-
-                            if (file.isDirectory()) {
-                                // 디렉토리인 경우 fileTree 사용
-                                info(project, "   ✅ 디렉토리 추가 [" + source + "]: " + filePath,
-                                        "   ✅ Adding directory [" + source + "]: " + filePath);
-                                shadowJar.from(project.fileTree(file));
-                            } else if (filePath.contains("/")) {
-                                // 경로가 포함된 파일 (예: licenses/LICENSE-MIT) -> 상위 디렉토리 유지
-                                String parentPath = filePath.substring(0, filePath.lastIndexOf("/"));
-                                project.getLogger().lifecycle(
-                                        "   ✅ Adding file [" + source + "]: " + filePath + " -> " + parentPath + "/");
-
-                                File finalFile = file;
-                                shadowJar.from(finalFile, copySpec -> {
-                                    copySpec.into(parentPath);
-                                });
-                            } else {
-                                // 루트 레벨 파일 (예: README.md) -> 루트에 저장
-                                info(project, "   ✅ 루트 파일 추가 [" + source + "]: " + filePath,
-                                        "   ✅ Adding root file [" + source + "]: " + filePath);
-                                shadowJar.from(file);
-                            }
-                        } else {
-                            warn(project, "   ⚠️  파일을 찾을 수 없습니다: " + filePath, "   ⚠️  File not found: " + filePath);
-                        }
-                    }
-                    info(project, "✅ [Shadow] 추가 파일 포함 완료 (" + extraFiles.size() + "개 항목)",
-                            "✅ [Shadow] Extra files inclusion complete (" + extraFiles.size() + " items)");
-                }
-
-                // 4. Relocation 대상 패키지 식별 (runtimeClasspath 스캔 - api 제외)
-                // 빌드 모드에서는 relocation을 하지 않음 (명시적으로 전달된 prefix만 사용)
-                // 커맨드라인에서 -PshadedPackagePrefix=... 로 명시적으로 prefix를 전달한 경우에만 relocation 수행
-                // ext 속성과 -PshadedPackagePrefix=... 모두 setting() 이 찾음 | Both ext and -P are found by setting()
-                String prefix = shadedPackagePrefix(project);
-                boolean hasExplicitPrefix = prefix != null;
-
-                // 빌드 모드: relocation 하지 않음 (prefix가 명시적으로 전달되지 않은 경우)
-                if (hasExplicitPrefix && prefix != null && !prefix.isEmpty()) {
-                    // Relocate 설정
-                    applyRelocations(project, shadowJar, prefix);
-                } else {
-                    info(project, "ℹ️ [Shadow] 빌드 모드: 패키지 재배치(Relocation)를 건너뜁니다.",
-                            "ℹ️ [Shadow] Build Mode: Skipping package relocation.");
-                }
-
-                // Manifest 설정
-                shadowJar.manifest(manifest -> {
-                    Map<String, String> attributes = new HashMap<>();
-                    attributes.put("Implementation-Title", project.getName());
-                    attributes.put("Implementation-Version", version);
-                    attributes.put("Built-JDK", System.getProperty("java.version"));
-                    manifest.attributes(attributes);
-                });
-
-                // 중복 파일 처리 전략
-                shadowJar.setDuplicatesStrategy(DuplicatesStrategy.EXCLUDE);
-
-            } catch (Exception e) {
-                warn(project, "⚠️ [Shadow] 빌드 모드 설정 중 오류: " + e.getMessage(),
-                        "⚠️ [Shadow] Error during Build mode configuration: " + e.getMessage());
-            }
-        } catch (Exception e) {
-            warn(project, "⚠️ [Shadow] 초기 설정 중 오류: " + e.getMessage(),
-                    "⚠️ [Shadow] Error during initial configuration: " + e.getMessage());
-        }
+            applyRelocations(project, shadowJar, shadedPackagePrefix(project));
+        });
     }
 
     /**
@@ -2651,6 +2753,7 @@ public class S2BuildUtils {
 
         // Central Portal은 서명 없는 아티팩트를 거부하므로, 여기서 서명 설정까지 자동으로 마친다.
         configurePublishSigning(project);
+        reconsiderSourcesJar(project);
     }
 
     /**
@@ -2709,6 +2812,7 @@ public class S2BuildUtils {
 
         info(project, "✅ [배포] 's2-packages' 리포지토리가 설정되었습니다: " + repoBaseUrl,
                 "✅ [Publishing] 's2-packages' repository configured: " + repoBaseUrl);
+        reconsiderSourcesJar(project);
     }
 
     /**
@@ -2788,8 +2892,11 @@ public class S2BuildUtils {
             java.withJavadocJar();
             if (determineSourceJarStatus(project)) {
                 java.withSourcesJar();
+            } else {
+                project.getExtensions().getExtraProperties().set(SOURCE_JAR_PENDING_KEY, true);
             }
         });
+        project.getGradle().getTaskGraph().whenReady(graph -> checkSourcesJarDecision(project, graph));
     }
 
     /**
@@ -2988,228 +3095,6 @@ public class S2BuildUtils {
     }
 
     /**
-     * Configures Shadow plugin for Publishing mode.
-     * <p>
-     * <b>[한국어 설명]</b>
-     * </p>
-     * 배포 시 Shadow 플러그인을 설정합니다.
-     *
-     * - 표준 JAR 생성
-     * - implementation/runtimeOnly 의존성만 동적 쉐이딩 후 jar에 소스 포함
-     * - api 의존성은 pom에만 추가
-     *
-     * <p>
-     * <b>[Conditional Relocation]</b><br>
-     * 프로젝트의 {@code ext.shadedPackagePrefix} 속성이 설정된 경우에만 패키지 재배치(Relocation)를 수행합니다.<br>
-     * 설정 예시 (build.gradle): {@code ext { shadedPackagePrefix = "io.github.devers2.s2util.shaded" }}
-     * </p>
-     *
-     * @param project         The Gradle project instance | Gradle 프로젝트 객체
-     * @param shadowTask      Shadow JAR task | Shadow JAR 태스크
-     * @param shadowExtension Shadow extension object | Shadow 확장 객체
-     * @param archiveBaseName Archive base name | 아카이브 기본 이름
-     * @param version         Project version | 버전
-     * @param extraFiles      Set of extra files to include | 추가 파일 목록
-     */
-    private static void configureShadowForPublish(Project project, org.gradle.api.Task shadowTask,
-            Object shadowExtension, String archiveBaseName, String version, Set<String> extraFiles) {
-        try {
-            info(project, "🔧 [Shadow] 배포 모드: 표준 JAR 생성 및 의존성 동적 쉐이딩을 구성합니다.",
-                    "🔧 [Shadow] Publishing Mode: Configuring standard JAR generation and dynamic dependency shading.");
-
-            if (!(shadowTask instanceof com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar)) {
-                return;
-            }
-            com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar shadowJar = (com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar) shadowTask;
-
-            // 로컬 프로젝트의 전이 의존성 제외 처리 (중복 방지)
-            excludeTransitiveDependenciesOfLocalProjects(project, shadowJar); // 0. 아티팩트 충돌 방지 및 실행 순서 제어
-
-            // 배포 모드: runtimeClasspath를 채워 넣는다 (implementation/runtimeOnly는 재배치되어 JAR에 포함되고,
-            // api는 아래 dependencies{ exclude ... } 블록에서 걸러진다). Build 모드(configureShadowForBuild)와
-            // 동일하게 getConfigurations()에 runtimeClasspath를 채워야, 뒤따르는 "api만 제외" 로직이 실제로
-            // 걸러낼 대상을 가지게 된다.
-            // [중요] getConfigurations()는 List가 아니라 SetProperty<Configuration>이라 clear()가 아닌 empty()로
-            // 초기화해야 하며, doFirst(태스크 실행 시점)에서 호출하면 "property 'configurations' is final and
-            // cannot be changed any further" 예외가 발생한다 (Gradle이 태스크 실행 시작 시점에 Property를
-            // finalize하기 때문, 실제 배포 파이프라인을 실행해서 확인함). configureShadowForPublish 자체가 이미
-            // project.afterEvaluate 콜백 안에서 실행되므로 설정 시점(Configuration Phase)에 바로 반영하면 안전하다.
-            try {
-                org.gradle.api.artifacts.Configuration runtimeClasspathForPublish = project.getConfigurations()
-                        .findByName("runtimeClasspath");
-                shadowJar.getConfigurations().empty();
-                if (runtimeClasspathForPublish != null) {
-                    shadowJar.getConfigurations().add(runtimeClasspathForPublish);
-                }
-                info(project, "✅ [Shadow] 배포 모드: configurations을 runtimeClasspath로 초기화했습니다 (api 제외 예정).",
-                        "✅ [Shadow] Publishing Mode: Initialized configurations with runtimeClasspath (api excluded later).");
-            } catch (Exception e) {
-                warn(project, "⚠️ [Shadow] configurations 초기화 실패: " + e.getMessage(),
-                        "⚠️ [Shadow] Failed to initialize configurations: " + e.getMessage());
-            }
-
-            // jar 태스크의 출력 경로를 분리하여 shadowJar와 파일명이 겹치지 않게 한다. (Classifier 대신 폴더 분리)
-            // 단, Gradle Plugin 프로젝트의 경우 메타데이터 유효성 검사 오류 방지를 위해 분리를 피한다.
-            if (!project.getPluginManager().hasPlugin("java-gradle-plugin")) {
-                project.getTasks().named("jar", org.gradle.api.tasks.bundling.Jar.class, jar -> {
-                    jar.getDestinationDirectory().set(project.getLayout().getBuildDirectory().dir("libs/original"));
-                });
-            }
-
-            // Shadow JAR 기본 설정
-            shadowJar.getArchiveBaseName().set(archiveBaseName);
-            // Gradle Plugin 프로젝트의 경우 메타데이터 충돌 방지를 위해 -shaded classifier 사용
-            if (project.getPluginManager().hasPlugin("java-gradle-plugin")) {
-                shadowJar.getArchiveClassifier().set("shaded");
-            } else {
-                shadowJar.getArchiveClassifier().set("");
-            }
-
-            // Shadow 9에서는 기본적으로 main 소스셋과 runtimeClasspath가 이미 포함됨
-            // 추가 파일 (licenses, META-INF, readme.md) 포함
-            // ShadowJar는 Jar(AbstractCopyTask)를 상속하므로 CopySpec API(from 등)를 직접 호출할 수 있다.
-            if (extraFiles != null && !extraFiles.isEmpty()) {
-                try {
-                    info(project, "📋 [Shadow 배포] 추가 파일을 포함합니다: " + shadowJar.getName(),
-                            "📋 [Shadow Publish] Including extra files into " + shadowJar.getName());
-
-                    for (String filePath : extraFiles) {
-                        // 1. 프로젝트 기준 탐색
-                        File file = project.file(filePath);
-
-                        if (file.exists()) {
-                            String source = "projectDir";
-
-                            if (file.isDirectory()) {
-                                // 디렉토리인 경우 fileTree 사용
-                                info(project, "   ✅ 디렉토리 추가 [" + source + "]: " + filePath,
-                                        "   ✅ Adding directory [" + source + "]: " + filePath);
-                                shadowJar.from(project.fileTree(file));
-                            } else if (filePath.contains("/")) {
-                                // 경로가 포함된 파일 (예: licenses/LICENSE-MIT) -> 상위 디렉토리 유지
-                                String parentPath = filePath.substring(0, filePath.lastIndexOf("/"));
-                                info(project, "   ✅ 파일 추가 [" + source + "]: " + filePath + " -> " + parentPath + "/",
-                                        "   ✅ Adding file [" + source + "]: " + filePath + " -> " + parentPath + "/");
-
-                                File finalFile = file;
-                                shadowJar.from(finalFile, copySpec -> copySpec.into(parentPath));
-                            } else {
-                                // 루트 레벨 파일 (예: README.md) -> 루트에 저장
-                                info(project, "   ✅ 루트 파일 추가 [" + source + "]: " + filePath,
-                                        "   ✅ Adding root file [" + source + "]: " + filePath);
-                                shadowJar.from(file);
-                            }
-                        } else {
-                            warn(project, "   ⚠️  파일을 찾을 수 없습니다: " + filePath, "   ⚠️  File not found: " + filePath);
-                        }
-                    }
-                } catch (Exception e) {
-                    warn(project, "⚠️  [Shadow] 추가 파일 포함 중 오류: " + e.getMessage(),
-                            "⚠️  [Shadow] Error including extra files: " + e.getMessage());
-                }
-            }
-
-            // Shadow 9에서는 기본적으로 runtimeClasspath가 포함되므로
-            // api 의존성은 exclude하여 shaded되지 않도록 하고, relocate로 implementation/runtimeOnly만 정밀하게 제어
-
-            // 2. Api 의존성 Artifact 식별 및 ShadowExclude
-            // Shadow Plugin의 dependencies 블록을 사용하여 API 의존성을 명확히 제외
-            if (shadedPackagePrefix(project) != null) {
-                shadowJar.dependencies(dependenciesSpec -> {
-                    try {
-                        // api 설정 Resolve (transitive=true, JAVA_RUNTIME)
-                        Set<String> apiArtifactIdsForExclude = new java.util.HashSet<>();
-                        try {
-                            org.gradle.api.artifacts.Configuration apiConfigForExclude = project.getConfigurations()
-                                    .findByName("api");
-                            if (apiConfigForExclude != null) {
-                                org.gradle.api.artifacts.Configuration resolvableApi = project.getConfigurations()
-                                        .detachedConfiguration();
-                                resolvableApi.getDependencies().addAll(apiConfigForExclude.getAllDependencies());
-
-                                resolvableApi.attributes(attrs -> {
-                                    attrs.attribute(
-                                            org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE,
-                                            project.getObjects().named(org.gradle.api.attributes.Usage.class,
-                                                    org.gradle.api.attributes.Usage.JAVA_RUNTIME));
-                                });
-                                resolvableApi.setTransitive(true);
-
-                                for (ResolvedArtifact artifact : resolvableApi.getResolvedConfiguration()
-                                        .getResolvedArtifacts()) {
-                                    apiArtifactIdsForExclude.add(artifact.getModuleVersion().getId().getGroup() + ":"
-                                            + artifact.getModuleVersion().getId().getName());
-                                }
-                            }
-                        } catch (Exception e) {
-                            // Fallback
-                            org.gradle.api.artifacts.Configuration apiConfigFallback = project.getConfigurations()
-                                    .findByName("api");
-                            if (apiConfigFallback != null) {
-                                for (org.gradle.api.artifacts.Dependency dep : apiConfigFallback.getAllDependencies()) {
-                                    if (dep.getGroup() != null && dep.getName() != null)
-                                        apiArtifactIdsForExclude.add(dep.getGroup() + ":" + dep.getName());
-                                }
-                            }
-                        }
-
-                        // Spec을 통한 제외: Shadow는 내부적으로 ResolvedDependency를 사용하므로 Spec<ResolvedDependency>로 매칭
-                        dependenciesSpec.exclude(
-                                (org.gradle.api.specs.Spec<org.gradle.api.artifacts.ResolvedDependency>) dependency -> {
-                                    String id = dependency.getModuleGroup() + ":" + dependency.getModuleName();
-                                    // API 의존성 집합에 포함되면 제외 (true 반환 시 exclude됨)
-                                    return apiArtifactIdsForExclude.contains(id);
-                                });
-
-                        info(project,
-                                "✅ [Shadow] API 의존성(전이 포함) " + apiArtifactIdsForExclude.size()
-                                        + "개를 Shadow JAR에서 제외했습니다.",
-                                "✅ [Shadow] Excluded " + apiArtifactIdsForExclude.size()
-                                        + " API dependencies (including transitive) from Shadow JAR.");
-
-                    } catch (Exception e) {
-                        warn(project, "⚠️ [Shadow] API 제외 설정(dependencies) 중 오류: " + e.getMessage(),
-                                "⚠️ [Shadow] Error during API exclusion (dependencies): " + e.getMessage());
-                    }
-                });
-            }
-
-            // 1. Relocation 대상 패키지 식별 (runtimeClasspath 스캔 - api 제외)
-            // ext.shadedPackagePrefix 가 있고 비어있지 않을 때만 Relocate 진행
-            if (setting(project, "shadedPackagePrefix") != null) {
-                String prefix = shadedPackagePrefix(project);
-
-                // 빈 문자열이면 relocation 수행 안 함
-                if (prefix != null) {
-                    applyRelocations(project, shadowJar, prefix);
-                } else {
-                    info(project, "ℹ️ [Shadow] 'shadedPackagePrefix' 속성이 비어있어 재배치를 건너뜁니다.",
-                            "ℹ️ [Shadow] 'shadedPackagePrefix' property is empty, skipping relocation.");
-                }
-            } else {
-                info(project, "ℹ️ [Shadow] 'shadedPackagePrefix' 속성이 없어 재배치를 건너뜁니다.",
-                        "ℹ️ [Shadow] 'shadedPackagePrefix' property not found, skipping relocation.");
-            }
-
-            // Manifest 설정
-            shadowJar.manifest(manifest -> {
-                Map<String, String> attributes = new HashMap<>();
-                attributes.put("Implementation-Title", project.getName());
-                attributes.put("Implementation-Version", version);
-                attributes.put("Built-JDK", System.getProperty("java.version"));
-                manifest.attributes(attributes);
-            });
-
-            // 중복 파일 처리 전략
-            shadowJar.setDuplicatesStrategy(DuplicatesStrategy.EXCLUDE);
-
-        } catch (Exception e) {
-            project.getLogger().warn("⚠️  [Shadow] 배포 모드 설정 중 오류: " + e.getMessage());
-            e.printStackTrace();
-        }
-    }
-
-    /**
      * Configures publishing for Shadow.
      * <p>
      * <b>[한국어 설명]</b>
@@ -3265,20 +3150,7 @@ public class S2BuildUtils {
                             org.gradle.api.tasks.TaskProvider<?> sourcesJarProvider = project.getTasks()
                                     .named("sourcesJar");
 
-                            // 원격 리포지토리 공개 여부 확인
-                            // 소스 JAR 생성 여부 결정 (Unified Logic)
-                            // 이미 determineSourceJarStatus에 의해 rootProject.ext.enableSourceJar가 설정되어 있을 것이나,
-                            // Shadow 플러그인 컨텍스트에서 다시 한 번 확인하거나 값을 가져옴.
-                            boolean enableSourceJar = false;
-                            if (project.getRootProject().getExtensions().getExtraProperties().has("enableSourceJar")) {
-                                enableSourceJar = (boolean) project.getRootProject().getExtensions()
-                                        .getExtraProperties().get("enableSourceJar");
-                            } else {
-                                // 만약 설정이 안되어 있다면(순서 문제 등), 다시 계산
-                                enableSourceJar = determineSourceJarStatus(project);
-                            }
-
-                            if (enableSourceJar) {
+                            if (determineSourceJarStatus(project)) {
                                 publication.artifact(sourcesJarProvider);
                             }
 
@@ -4017,75 +3889,6 @@ public class S2BuildUtils {
     }
 
     /**
-     * Returns a set of transitive dependency IDs for local project dependencies.
-     * <p>
-     * <b>[한국어 설명]</b>
-     * </p>
-     * 로컬 프로젝트 의존성의 전이 의존성(Children) ID 집합을 반환합니다.
-     *
-     * @param project The Gradle project instance | Gradle 프로젝트 객체
-     * @return Set of dependency IDs to exclude ("group:name") | 제외할 의존성 ID 집합 ("group:name")
-     */
-    private static Set<String> getTransitiveDependenciesOfLocalProjects(Project project) {
-        Set<String> dependenciesToExclude = new java.util.HashSet<>();
-
-        org.gradle.api.artifacts.Configuration runtimeConfig = project.getConfigurations()
-                .findByName("runtimeClasspath");
-        if (runtimeConfig == null)
-            return dependenciesToExclude;
-
-        try {
-            org.gradle.api.artifacts.ResolvedConfiguration resolvedConfig = runtimeConfig.getResolvedConfiguration();
-            for (org.gradle.api.artifacts.ResolvedDependency dep : resolvedConfig.getFirstLevelModuleDependencies()) {
-                boolean isProject = false;
-                for (org.gradle.api.artifacts.ResolvedArtifact artifact : dep.getModuleArtifacts()) {
-                    if (artifact.getId()
-                            .getComponentIdentifier() instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier) {
-                        isProject = true;
-                        break;
-                    }
-                }
-
-                if (isProject) {
-                    for (org.gradle.api.artifacts.ResolvedDependency transitive : dep.getChildren()) {
-                        dependenciesToExclude.add(transitive.getModuleGroup() + ":" + transitive.getModuleName());
-                    }
-                }
-            }
-        } catch (Exception e) {
-            warn(project, "⚠️ [의존성] 제외 대상 계산 중 의존성 해제 실패: " + e.getMessage(),
-                    "⚠️ [S2BuildUtils] Failed to resolve dependencies for exclusion calculation: " + e.getMessage());
-        }
-        return dependenciesToExclude;
-    }
-
-    /**
-     * Excludes transitive dependencies of local project dependencies from the Shadow JAR.
-     * <p>
-     * <b>[한국어 설명]</b>
-     * </p>
-     * 로컬 프로젝트 의존성({@code ProjectDependency})의 전이 의존성을 Shadow JAR에서 제외합니다.
-     *
-     * @param project   The Gradle project instance | Gradle 프로젝트 객체
-     * @param shadowJar Shadow JAR task | Shadow JAR 태스크
-     */
-    private static void excludeTransitiveDependenciesOfLocalProjects(Project project,
-            com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar shadowJar) {
-        Set<String> dependenciesToExclude = getTransitiveDependenciesOfLocalProjects(project);
-        if (!dependenciesToExclude.isEmpty()) {
-            shadowJar.dependencies(dependenciesSpec -> {
-                dependenciesToExclude.forEach(depId -> {
-                    dependenciesSpec.exclude(dependenciesSpec.dependency(depId));
-                });
-            });
-            info(project, "      🚫 [Shadow] 중복된 전이 의존성 " + dependenciesToExclude.size() + "개를 제외했습니다.",
-                    "      🚫 [Shadow] Excluded " + dependenciesToExclude.size()
-                            + " duplicated transitive dependencies.");
-            dependenciesToExclude.forEach(depId -> project.getLogger().debug("         - Exclude: " + depId));
-        }
-    }
-
-    /**
      * Relocates the packages of the relocatable dependencies under {@code prefix}, excluding the packages of
      * {@code api} dependencies that fall under the same prefix (for example {@code org.apache} of an implementation
      * dependency and {@code org.apache.commons.lang3} of an api dependency).
@@ -4102,13 +3905,15 @@ public class S2BuildUtils {
      */
     private static void applyRelocations(Project project,
             com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar shadowJar, String prefix) {
-        Set<String> apiPackages = extractApiPackages(project);
+        Set<String> keptPackages = extractApiPackages(project);
+        // 의존성과 앞 2단계가 같은 프로젝트 자신의 패키지(com.acme.app)도 옮기지 않는다 (공개 클래스 이름이 바뀌어 사용하는 쪽에서 깨짐)
+        keptPackages.addAll(sourcePackages(project));
         for (String pkg : extractPackagesToRelocate(project)) {
             String toPackage = prefix + "." + pkg;
-            List<String> excludes = apiPackages.stream()
-                    .filter(apiPkg -> apiPkg.equals(pkg) || apiPkg.startsWith(pkg + "."))
+            List<String> excludes = keptPackages.stream()
+                    .filter(kept -> kept.equals(pkg) || kept.startsWith(pkg + "."))
                     .sorted()
-                    .map(apiPkg -> apiPkg + ".*")
+                    .map(kept -> kept + ".*")
                     .toList();
             // 한 단계짜리 패키지(예: org)는 그 패키지에 바로 있는 클래스만 옮긴다
             // (하위 패키지까지 옮기면 org.w3c·org.xml 같은 JDK 패키지 참조까지 바뀌어 실행 중에 깨짐)
@@ -4122,9 +3927,46 @@ public class S2BuildUtils {
             info(project, "✅ [Shadow] 패키지 재배치: " + pkg + " -> " + toPackage,
                     "✅ [Shadow] Relocate Package: " + pkg + " -> " + toPackage);
             if (!excludes.isEmpty()) {
-                info(project, "   ↳ api 패키지 제외: " + excludes, "   ↳ Excluding api packages: " + excludes);
+                info(project, "   ↳ api·자기 패키지 제외: " + excludes,
+                        "   ↳ Excluding api and own packages: " + excludes);
             }
         }
+    }
+
+    /** The project of an identifier in this build, or null (a project of an included build) | 이 빌드의 프로젝트, 포함 빌드의 것이면 null */
+    private static Project localProject(Project project, ProjectComponentIdentifier id) {
+        return project.getRootProject().getAllprojects().stream()
+                .filter(candidate -> candidate.getBuildTreePath().equals(id.getBuildTreePath()))
+                .findFirst().orElse(null);
+    }
+
+    /**
+     * Packages that have source files in the main source set (by folder), so they are known before anything is compiled.
+     * <p>
+     * <b>[한국어 설명]</b>
+     * </p>
+     * main 소스셋에 소스 파일이 있는 패키지(폴더 기준)를 반환합니다. 컴파일하기 전에도 알 수 있습니다.
+     *
+     * @param project The Gradle project instance, or null | Gradle 프로젝트 객체, 없으면 null
+     * @return Package names | 패키지 이름
+     */
+    private static Set<String> sourcePackages(Project project) {
+        Set<String> packages = new HashSet<>();
+        SourceSetContainer sourceSets = project == null ? null
+                : project.getExtensions().findByType(SourceSetContainer.class);
+        SourceSet main = sourceSets == null ? null : sourceSets.findByName("main");
+        if (main == null) {
+            return packages;
+        }
+        main.getAllSource().visit(file -> {
+            if (!file.isDirectory() && file.getName().matches(".+\\.(java|kt|groovy|scala)")) {
+                String folder = file.getRelativePath().getParent().getPathString();
+                if (!folder.isEmpty()) {
+                    packages.add(folder.replace('/', '.'));
+                }
+            }
+        });
+        return packages;
     }
 
     /**
@@ -4145,18 +3987,20 @@ public class S2BuildUtils {
         if (apiIds.isEmpty() || runtimeConfig == null || !runtimeConfig.isCanBeResolved()) {
             return packages;
         }
-        try {
-            for (ResolvedArtifact artifact : runtimeConfig.getResolvedConfiguration().getResolvedArtifacts()) {
-                String id = artifact.getModuleVersion().getId().getGroup() + ":"
-                        + artifact.getModuleVersion().getId().getName();
-                File file = artifact.getFile();
-                if (apiIds.contains(id) && file != null && file.getName().toLowerCase().endsWith(".jar")) {
-                    scanJarForPackages(project, file, packages, false);
-                }
+        for (ResolvedArtifact artifact : runtimeConfig.getResolvedConfiguration().getResolvedArtifacts()) {
+            String id = artifact.getModuleVersion().getId().getGroup() + ":"
+                    + artifact.getModuleVersion().getId().getName();
+            if (!apiIds.contains(id)) {
+                continue;
             }
-        } catch (Exception e) {
-            warn(project, "⚠️ [Shadow] api 패키지 스캔 중 오류: " + e.getMessage(),
-                    "⚠️ [Shadow] Error while scanning api packages: " + e.getMessage());
+            // 로컬 프로젝트의 JAR 는 아직 만들어지지 않았을 수 있으므로 소스에서 패키지를 찾는다
+            if (artifact.getId().getComponentIdentifier() instanceof ProjectComponentIdentifier projectId) {
+                packages.addAll(sourcePackages(localProject(project, projectId)));
+            }
+            File file = artifact.getFile();
+            if (file.isFile() && file.getName().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+                scanJarForPackages(file, packages, false);
+            }
         }
         return packages;
     }
@@ -4181,25 +4025,21 @@ public class S2BuildUtils {
         org.gradle.api.artifacts.Configuration runtimeConfig = project.getConfigurations()
                 .findByName("runtimeClasspath");
         if (runtimeConfig != null && runtimeConfig.isCanBeResolved()) {
-            try {
-                Set<ResolvedArtifact> artifacts = runtimeConfig.getResolvedConfiguration().getResolvedArtifacts();
-                for (ResolvedArtifact artifact : artifacts) {
-                    String id = artifact.getModuleVersion().getId().getGroup() + ":"
-                            + artifact.getModuleVersion().getId().getName();
+            for (ResolvedArtifact artifact : runtimeConfig.getResolvedConfiguration().getResolvedArtifacts()) {
+                String id = artifact.getModuleVersion().getId().getGroup() + ":"
+                        + artifact.getModuleVersion().getId().getName();
 
-                    // 대상 아티팩트만 스캔
-                    if (!targetArtifactIds.contains(id))
-                        continue;
+                // 대상 아티팩트만 스캔
+                if (!targetArtifactIds.contains(id))
+                    continue;
 
-                    File file = artifact.getFile();
-                    if (file == null || !file.exists() || !file.getName().toLowerCase().endsWith(".jar"))
-                        continue;
+                File file = artifact.getFile();
+                if (!file.exists() || !file.getName().toLowerCase(Locale.ROOT).endsWith(".jar"))
+                    continue;
 
-                    info(project, "📦 [Shadow] JAR 스캔 중: " + file.getName() + " (" + id + ")",
-                            "📦 [Shadow] Scanning JAR: " + file.getName() + " (" + id + ")");
-                    scanJarForPackages(project, file, packagesToRelocate, true);
-                }
-            } catch (Exception ignored) {
+                info(project, "📦 [Shadow] JAR 스캔 중: " + file.getName() + " (" + id + ")",
+                        "📦 [Shadow] Scanning JAR: " + file.getName() + " (" + id + ")");
+                scanJarForPackages(file, packagesToRelocate, true);
             }
         }
         return packagesToRelocate;
@@ -4222,21 +4062,14 @@ public class S2BuildUtils {
         org.gradle.api.artifacts.Configuration runtimeConfig = project.getConfigurations()
                 .findByName("runtimeClasspath");
         if (runtimeConfig != null && runtimeConfig.isCanBeResolved()) {
-            try {
-                Set<ResolvedArtifact> artifacts = runtimeConfig.getResolvedConfiguration().getResolvedArtifacts();
-                for (ResolvedArtifact artifact : artifacts) {
-                    String id = artifact.getModuleVersion().getId().getGroup() + ":"
-                            + artifact.getModuleVersion().getId().getName();
-                    if (apiDependencyIds.contains(id))
-                        continue;
-                    if (artifact.getId()
-                            .getComponentIdentifier() instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier)
-                        continue;
-                    relocatableIds.add(id);
-                }
-            } catch (Exception e) {
-                warn(project, "⚠️ [Shadow] runtimeClasspath 분석 중 오류: " + e.getMessage(),
-                        "⚠️ [Shadow] Error during runtimeClasspath analysis: " + e.getMessage());
+            for (ResolvedArtifact artifact : runtimeConfig.getResolvedConfiguration().getResolvedArtifacts()) {
+                String id = artifact.getModuleVersion().getId().getGroup() + ":"
+                        + artifact.getModuleVersion().getId().getName();
+                if (apiDependencyIds.contains(id))
+                    continue;
+                if (artifact.getId().getComponentIdentifier() instanceof ProjectComponentIdentifier)
+                    continue;
+                relocatableIds.add(id);
             }
         }
         return relocatableIds;
@@ -4254,31 +4087,18 @@ public class S2BuildUtils {
      */
     private static Set<String> getApiArtifactIDs(Project project) {
         Set<String> apiDependencyIds = new java.util.HashSet<>();
-        try {
-            org.gradle.api.artifacts.Configuration apiConfig = project.getConfigurations().findByName("api");
-            if (apiConfig != null) {
-                org.gradle.api.artifacts.Configuration resolvableApi = project.getConfigurations()
-                        .detachedConfiguration();
-                resolvableApi.getDependencies().addAll(apiConfig.getAllDependencies());
-                resolvableApi.attributes(attrs -> {
-                    attrs.attribute(org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE, project.getObjects().named(
-                            org.gradle.api.attributes.Usage.class, org.gradle.api.attributes.Usage.JAVA_RUNTIME));
-                });
-                resolvableApi.setTransitive(true);
-                Set<ResolvedArtifact> apiArtifacts = resolvableApi.getResolvedConfiguration().getResolvedArtifacts();
-                for (ResolvedArtifact artifact : apiArtifacts) {
-                    apiDependencyIds.add(artifact.getModuleVersion().getId().getGroup() + ":"
-                            + artifact.getModuleVersion().getId().getName());
-                }
-            }
-        } catch (Exception e) {
-            org.gradle.api.artifacts.Configuration apiConfig = project.getConfigurations().findByName("api");
-            if (apiConfig != null) {
-                for (org.gradle.api.artifacts.Dependency dep : apiConfig.getAllDependencies()) {
-                    if (dep.getGroup() != null && dep.getName() != null) {
-                        apiDependencyIds.add(dep.getGroup() + ":" + dep.getName());
-                    }
-                }
+        org.gradle.api.artifacts.Configuration apiConfig = project.getConfigurations().findByName("api");
+        if (apiConfig != null) {
+            org.gradle.api.artifacts.Configuration resolvableApi = project.getConfigurations().detachedConfiguration();
+            resolvableApi.getDependencies().addAll(apiConfig.getAllDependencies());
+            resolvableApi.attributes(attrs -> {
+                attrs.attribute(org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE, project.getObjects().named(
+                        org.gradle.api.attributes.Usage.class, org.gradle.api.attributes.Usage.JAVA_RUNTIME));
+            });
+            resolvableApi.setTransitive(true);
+            for (ResolvedArtifact artifact : resolvableApi.getResolvedConfiguration().getResolvedArtifacts()) {
+                apiDependencyIds.add(artifact.getModuleVersion().getId().getGroup() + ":"
+                        + artifact.getModuleVersion().getId().getName());
             }
         }
         return apiDependencyIds;
@@ -4291,12 +4111,11 @@ public class S2BuildUtils {
      * </p>
      * JAR 파일을 스캔하여 패키지명을 추출합니다: 최상위 패키지명, 또는 전체 패키지명.
      *
-     * @param project  The Gradle project instance | Gradle 프로젝트 객체
      * @param jarFile  The JAR file to scan | 스캔할 JAR 파일
      * @param packages Set to store extracted packages | 추출된 패키지를 저장할 집합
      * @param topLevel {@code true} for top-level packages only | 최상위 패키지만 담으면 {@code true}
      */
-    private static void scanJarForPackages(Project project, File jarFile, Set<String> packages, boolean topLevel) {
+    private static void scanJarForPackages(File jarFile, Set<String> packages, boolean topLevel) {
         try (JarFile jar = new JarFile(jarFile)) {
             Enumeration<JarEntry> entries = jar.entries();
             while (entries.hasMoreElements()) {
@@ -4314,8 +4133,10 @@ public class S2BuildUtils {
                 }
             }
         } catch (IOException e) {
-            warn(project, "⚠️ [Shadow] JAR 스캔 실패 (" + jarFile.getName() + "): " + e.getMessage(),
-                    "⚠️ [Shadow] JAR scan failed (" + jarFile.getName() + "): " + e.getMessage());
+            // 일부만 재배치된 JAR 가 배포되지 않도록 경고로 넘기지 않고 실패시킨다
+            throw new org.gradle.api.GradleException(isKorean()
+                    ? "❌ [Shadow] JAR 스캔 실패 (" + jarFile + "): " + e.getMessage()
+                    : "❌ [Shadow] JAR scan failed (" + jarFile + "): " + e.getMessage(), e);
         }
     }
 
@@ -4563,7 +4384,8 @@ public class S2BuildUtils {
 
                                         byte[] bodyBytes = bodyOs.toByteArray();
 
-                                        // 연결 시간 제한은 build.gradle.kts 인라인 구현과 같게 (없으면 응답 없는 서버에서 무한 대기)
+                                        // 시간 제한은 build.gradle.kts 인라인 구현과 같게. connectTimeout 은 연결까지만 적용되므로
+                                        // 응답을 기다리는 시간은 요청의 timeout 으로 제한한다 (없으면 응답 없는 서버에서 무한 대기)
                                         HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                                                 .connectTimeout(java.time.Duration.ofSeconds(60))
                                                 .build();
@@ -4573,6 +4395,7 @@ public class S2BuildUtils {
 
                                         HttpRequest request = HttpRequest.newBuilder()
                                                 .uri(URI.create(centralUploadUrl))
+                                                .timeout(java.time.Duration.ofMinutes(10))
                                                 .header("Authorization", "Basic " + auth)
                                                 .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                                                 .POST(HttpRequest.BodyPublishers.ofByteArray(bodyBytes))

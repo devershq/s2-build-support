@@ -8,9 +8,23 @@
 
 - `configurePublishSigning`(`configureLibraryPublishing`·`configureCentralPortalRepository` 가 부름): 서명을 **Maven Central(`CentralPortal`)로 올릴 때만** 필수로 봅니다.
   GitHub Packages(`configureGitHubPackagesRepository`)로만 올릴 때는 서명 키가 없어도 배포됩니다(키가 있으면 서명도 함께 올라감).
+- 루트에 `ext.enableSourceJar = false` 를 지정하면 Maven Central 배포가 아닌 한 소스 JAR 를 만들지 않습니다. 이전에는 `true` 만 따랐습니다.
+- 소스 JAR 가 실제 배포 대상과 맞지 않으면 올리기 전에 멈춥니다: Central 로 올리는데 소스 JAR 가 없을 때, 또는 축약 이름·래퍼 태스크로
+  비공개로 확인되지 않은 GitHub Packages 에 소스 JAR 를 올리려 할 때.
+- Shadow 모드에서 의존성 해석·JAR 스캔이 실패하면 경고만 남기고 재배치가 빠진 JAR 를 만들던 것을 빌드 실패로 바꿨습니다.
 
 ### 수정
 
+- **배포 여부를 명령에 적은 태스크 이름으로만 판단**해, 축약 이름(`pMJPTOR`)이나 publish 에 의존하는 태스크(`release`)로 배포하면 의존성이
+  합쳐진 Fat JAR 가 올라갔습니다. 이제 실제로 실행할 태스크를 보고 판단합니다.
+- **소스 JAR**: `configureLibraryPublishing` 을 `configureGitHubPackagesRepository` 보다 먼저 부르면 "리포지토리 정보 부족"으로 빠졌고, Central
+  로도 올라가는 `publish` 에서도 빠졌습니다.
+- **Fat JAR** 에서 Fat JAR 를 만들지 않는 로컬 프로젝트의 의존성이 빠졌고, 로컬 프로젝트의 Fat JAR 에 든 옛 버전 라이브러리가 앱이 해석한
+  버전 대신 들어갔습니다.
+- **Shadow 모드**: 로컬 프로젝트의 의존성이 배포 JAR 와 POM 어디에도 없던 문제, `check`·`testArtifact` 가 재배치되지 않은 `-all.jar` 를 검증하던
+  문제, 의존성과 앞 두 단계 패키지가 같으면(`com.acme`) 프로젝트 자신의 클래스까지 재배치하던 문제, `enableSourceJar` 가 문자열이면
+  `ClassCastException` 이 나던 문제를 고쳤습니다.
+- Central Portal 업로드가 응답 없는 서버를 끝없이 기다렸습니다. 이제 10분으로 제한합니다.
 - **로컬 빌드의 Fat JAR**(배포가 아닌 빌드에서 `jar` 가 의존성을 합칠 때)에 `Multi-Release: true` 가 빠져, 합친 Multi-Release JAR 의 버전별 클래스가 쓰이지 않았습니다.
   예: jsch 의 Java 15 이상용 EdDSA 구현이 무시돼 composite build(`includeBuild`)로 s2-kit 을 쓰는 앱에서 ed25519 키 SFTP 로그인이 실패했습니다. 이제 Fat JAR 매니페스트에 넣습니다(배포 JAR 는 그대로).
 

@@ -8,9 +8,23 @@
 
 - `configurePublishSigning` (called by `configureLibraryPublishing` and `configureCentralPortalRepository`) now requires signing **only when publishing to Maven Central (`CentralPortal`)**.
   Publishing only to GitHub Packages (`configureGitHubPackagesRepository`) works without a signing key (artifacts are still signed when a key is configured).
+- `ext.enableSourceJar = false` on the root project now leaves the sources JAR out, except when publishing to Maven Central. Only `true` was honored before.
+- A publish stops before uploading when the sources JAR does not fit the real target: Central without a sources JAR, or an abbreviated or
+  wrapper task about to send sources to a GitHub Packages repository not known to be private.
+- In Shadow mode a failure to resolve or scan dependencies now fails the build. It used to log a warning and make a JAR without relocation.
 
 ### Fixed
 
+- **Publishing was detected only from the task names typed on the command line**, so an abbreviated name (`pMJPTOR`) or a task depending on a
+  publish task (`release`) shipped the Fat JAR with all dependencies merged. The tasks that will really run now decide.
+- **Sources JAR**: it was left out for "missing repository information" when `configureLibraryPublishing` ran before
+  `configureGitHubPackagesRepository`, and for a bare `publish` that also goes to Central.
+- **The Fat JAR** lacked the dependencies of local projects that do not build a Fat JAR themselves, and took the older library copy inside a
+  local project's Fat JAR instead of the version the app resolved.
+- **Shadow mode**: dependencies of local projects were in neither the published JAR nor the POM; `check` and `testArtifact` verified an
+  `-all.jar` without relocation; the project's own classes were relocated when a dependency shared their first two package segments
+  (`com.acme`); a text `enableSourceJar` threw `ClassCastException`.
+- The Central Portal upload waited forever for a server that does not respond. It is now limited to 10 minutes.
 - **The local-build Fat JAR** (when a non-publishing build merges dependencies into `jar`) lacked `Multi-Release: true`, so the version-specific classes of merged Multi-Release JARs were ignored.
   For example jsch's EdDSA implementation for Java 15+ was skipped and ed25519 SFTP logins failed in apps using s2-kit through a composite build (`includeBuild`). The Fat JAR manifest now has it (published JARs are unchanged).
 
