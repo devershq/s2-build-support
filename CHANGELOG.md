@@ -25,6 +25,21 @@
   `-all.jar` without relocation; the project's own classes were relocated when a dependency shared their first two package segments
   (`com.acme`); a text `enableSourceJar` threw `ClassCastException`.
 - The Central Portal upload waited forever for a server that does not respond. It is now limited to 10 minutes.
+- **Shadow publishing POM**: `api platform(...)` was written as an ordinary dependency and BOM-managed dependencies had no version. They now go to
+  `dependencyManagement` and get the resolved version; a local project is written with the artifactId it publishes.
+- **GitHub Packages smart publishing** asks the repository it will really publish to, not the root project's `REPO_BASE_URL`. The duplicate check
+  was also missing in projects whose `mavenJava` publication is created by `configureProject`.
+- `updateVersionInFile`: a template with only a blank between version and date got another date appended on every run.
+- README sync skipped the Kotlin DSL (`id("…") version`, `implementation("…")`) and `runtimeOnly`, `testImplementation` and the like, and kept the
+  dependency guide after the last `compileOnly` dependency was removed.
+- Dynamic features: a source shared by an active and an inactive feature was disabled, a dependency listed for two configurations went to only one,
+  and the artifact suffix was missing unless `activeFeatures` was a `Set`.
+- `javaVersion`, `releaseCompatibility` and `baselineJavaVersion` also accept text and numbers. These were silently ignored in favor of the running JDK.
+- `copyDependencies` dropped groups that merely share a prefix, such as `antlr` and `org.jetbrains.kotlinx`. Libraries shipped with Gradle (Kotlin and
+  Groovy included) are now left out only in Gradle plugin projects.
+- A subproject's distribution ZIP (`distZip`) lacked its license files, and the NOTICE made by `updateNoticeFileWithActiveFeatures` was deleted when
+  `clean` ran in the same build.
+- `LibrariesPublisher` could not read versions such as `5.6.15.Final`, `5.0.0.RELEASE` and `33.0.0-jre` and used the project version instead.
 - **The local-build Fat JAR** (when a non-publishing build merges dependencies into `jar`) lacked `Multi-Release: true`, so the version-specific classes of merged Multi-Release JARs were ignored.
   For example jsch's EdDSA implementation for Java 15+ was skipped and ed25519 SFTP logins failed in apps using s2-kit through a composite build (`includeBuild`). The Fat JAR manifest now has it (published JARs are unchanged).
 

@@ -25,6 +25,21 @@
   문제, 의존성과 앞 두 단계 패키지가 같으면(`com.acme`) 프로젝트 자신의 클래스까지 재배치하던 문제, `enableSourceJar` 가 문자열이면
   `ClassCastException` 이 나던 문제를 고쳤습니다.
 - Central Portal 업로드가 응답 없는 서버를 끝없이 기다렸습니다. 이제 10분으로 제한합니다.
+- **Shadow 배포 POM**: `api platform(...)` 이 일반 의존성으로, BOM 이 버전을 정하는 의존성이 버전 없이 들어갔습니다. 이제 `dependencyManagement` 와
+  해석된 버전으로 쓰고, 로컬 프로젝트는 그 프로젝트가 배포하는 artifactId 로 씁니다.
+- **GitHub Packages 스마트 배포**가 루트의 `REPO_BASE_URL` 대신 실제로 올릴 리포지토리를 확인합니다. `mavenJava` Publication 을 `configureProject`
+  가 만드는 프로젝트에서는 중복 확인이 걸리지 않던 문제도 고쳤습니다.
+- `updateVersionInFile`: 버전과 날짜 사이가 공백뿐인 템플릿이면 실행할 때마다 날짜가 덧붙었습니다.
+- README 동기화가 Kotlin DSL(`id("…") version`, `implementation("…")`)과 `runtimeOnly`·`testImplementation` 등을 바꾸지 않았고, `compileOnly`
+  의존성이 모두 없어져도 안내 내용이 남았습니다.
+- 동적 기능: 활성·비활성 기능이 같은 소스를 쓰면 꺼졌고, 같은 의존성을 두 configuration 에 넣으면 하나만 남았으며, `activeFeatures` 가 `Set` 이
+  아니면 아티팩트 접미사가 빠졌습니다.
+- `javaVersion`·`releaseCompatibility`·`baselineJavaVersion` 에 문자열·숫자도 쓸 수 있습니다. 이전에는 조용히 무시하고 실행 중인 JDK 버전으로 빌드했습니다.
+- `copyDependencies` 가 `antlr`·`org.jetbrains.kotlinx` 등 접두어만 같은 그룹을 빠뜨렸습니다. Gradle 에 들어 있는 라이브러리(Kotlin·Groovy 포함)는 이제
+  Gradle 플러그인 프로젝트에서만 뺍니다.
+- 서브프로젝트의 배포 ZIP(`distZip`)에 라이선스 파일이 빠졌고, `updateNoticeFileWithActiveFeatures` 가 만든 NOTICE 가 `clean` 과 함께 실행하면
+  지워졌습니다.
+- `LibrariesPublisher` 가 `5.6.15.Final`·`5.0.0.RELEASE`·`33.0.0-jre` 같은 버전을 읽지 못해 프로젝트 버전으로 등록했습니다.
 - **로컬 빌드의 Fat JAR**(배포가 아닌 빌드에서 `jar` 가 의존성을 합칠 때)에 `Multi-Release: true` 가 빠져, 합친 Multi-Release JAR 의 버전별 클래스가 쓰이지 않았습니다.
   예: jsch 의 Java 15 이상용 EdDSA 구현이 무시돼 composite build(`includeBuild`)로 s2-kit 을 쓰는 앱에서 ed25519 키 SFTP 로그인이 실패했습니다. 이제 Fat JAR 매니페스트에 넣습니다(배포 JAR 는 그대로).
 

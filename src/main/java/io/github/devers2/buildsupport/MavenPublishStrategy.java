@@ -233,10 +233,12 @@ public class MavenPublishStrategy {
      */
     public static void configureSmartPublishing(Project project, String repositoryName) {
         project.getTasks().withType(PublishToMavenRepository.class).configureEach(task -> {
-            // 특정 리포지토리에만 적용
-            if (task.getRepository() != null && repositoryName.equals(task.getRepository().getName())) {
-                task.onlyIf(t -> evaluatePublishDecision(project, (PublishToMavenRepository) t));
-            }
+            // 특정 리포지토리에만 적용. 리포지토리는 이 설정보다 나중에 지정될 수 있으므로(Publication 이 뒤에 만들어질 때) 실행할 때 확인한다
+            task.onlyIf(t -> {
+                var publish = (PublishToMavenRepository) t;
+                return publish.getRepository() == null || !repositoryName.equals(publish.getRepository().getName())
+                        || evaluatePublishDecision(project, publish);
+            });
         });
     }
 
@@ -262,12 +264,22 @@ public class MavenPublishStrategy {
         String artifactId = pub.getArtifactId();
         String version = pub.getVersion();
 
-        // GitHub Packages 정보 추출
-        String repoBaseUrl = getPropertyOrEmpty(project, "REPO_BASE_URL");
+        // 실제로 올릴 리포지토리를 확인한다 (루트의 REPO_BASE_URL 은 프로젝트마다 리포지토리가 다르면 마지막 것만 남는다)
+        java.net.URI repositoryUrl = pubTask.getRepository().getUrl();
+        if (!"http".equals(repositoryUrl.getScheme()) && !"https".equals(repositoryUrl.getScheme())) {
+            return true; // 파일 저장소 등은 HTTP 로 확인할 수 없다
+        }
         String githubUser = getPropertyOrEmpty(project, "GITHUB_USER");
         String githubToken = getPropertyOrEmpty(project, "GITHUB_TOKEN");
+        if (githubToken.isBlank()) {
+            // configureGitHubPackagesRepository 를 쓰지 않고 직접 선언한 리포지토리
+            var credentials = pubTask.getRepository().getCredentials();
+            githubUser = java.util.Objects.toString(credentials.getUsername(), "");
+            githubToken = java.util.Objects.toString(credentials.getPassword(), "");
+        }
 
-        String baseUrl = String.format("%s/%s/%s/%s", repoBaseUrl, groupPath, artifactId, version);
+        String baseUrl = String.format("%s/%s/%s/%s", repositoryUrl.toString().replaceAll("/+$", ""), groupPath,
+                artifactId, version);
 
         // 아티팩트 정보 수집
         List<ArtifactInfo> artifacts = collectArtifactInfo(project, pub);
@@ -358,7 +370,7 @@ public class MavenPublishStrategy {
             return false;
         }
 
-        if (decision.reason.contains("POM")) {
+        if (decision.missingArtifacts.isEmpty()) {
             if (isKo) {
                 project.getLogger().lifecycle("🆕 [REGISTER] {}:{} - 신규 버전 배포 (기존 POM 없음)", artifactId, version);
             } else {

@@ -322,14 +322,19 @@ public class LibrariesPublisher {
                     // 2-1. 선택적 JDK 업데이트 번호 (예: 1.8.0_422)
                     "(?:_\\d+)?" +
 
-                    // 3. 선택적 프리릴리스 태그 (-로 시작)
-                    "(?:-" +
+                    // 3. 선택적 프리릴리스 태그 (- 또는 . 으로 시작, 예: 1.0-RC1, 5.6.15.Final)
+                    "(?:[-.]" +
                     "(?:" +
-                    "SNAPSHOT|FINAL|RELEASE" + // 정확한 키워드
+                    "SNAPSHOT|FINAL|RELEASE|GA" + // 정확한 키워드
+                    "|" +
+                    "(?:SP|CR)\\d+" + // Hibernate·JBoss 형식 (예: 5.0.0.CR2, 4.3.1.SP1)
                     "|" +
                     "(?:ALPHA|BETA|RC|MILESTONE|M|B|A)\\d*" + // RC1, beta5 등
                     ")" +
                     ")?" +
+
+                    // 3-1. 선택적 배포 플랫폼 (Guava: 33.0.0-jre, 33.0.0-android)
+                    "(?:-(?:jre|android))?" +
 
                     // 4. 선택적 빌드 메타데이터 → 반드시 허용해야 함!
                     // 예: +20251203, +8, +sha.1a2b3c, +jdk-17 등
@@ -365,6 +370,8 @@ public class LibrariesPublisher {
      * <li>{@code 1.0.0-ALPHA}, {@code 1.0.0-alpha12} → Alpha 버전</li>
      * <li>{@code 1.0.0-M1}, {@code 1.0.0-m3} → Milestone</li>
      * <li>{@code 1.0.0-SNAPSHOT}, {@code 2.1.0-final} → 개발/최종 릴리스 태그</li>
+     * <li>{@code 5.6.15.Final}, {@code 5.0.0.RELEASE}, {@code 5.0.0.CR2}, {@code 4.3.1.SP1} → 점으로 붙인 태그 (Hibernate, Spring)</li>
+     * <li>{@code 33.0.0-jre}, {@code 33.0.0-android} → 배포 플랫폼 (Guava)</li>
      * <li>{@code 1.0.0+20251203}, {@code 17.0.12+7}, {@code 1.8.0_422+8} → 빌드 메타데이터 (JDK, CI 필수!)</li>
      * <li>{@code v1.0.0-RC1+build.123} → v 접두사 + 프리릴리스 + 메타데이터 조합</li>
      * </ul>

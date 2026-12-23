@@ -297,21 +297,18 @@ public class S2BuildUtils {
     public static void configureProject(Project project) {
         // 모든 의존성 정의가 완료된 후 실행하기 위해 afterEvaluate 사용
         project.afterEvaluate(p -> {
-            // 추가할 Variant ID 목록
-            Set<String> variantIds = new HashSet<>();
             // 추가할 소스 목록
             Set<String> extraSources = new HashSet<>();
             // 제외할 소스 목록
             Set<String> excludedSources = new HashSet<>();
-            // 추가할 의존성 목록
-            Map<String, String> extraDependencyMap = new HashMap<>();
+            // 추가할 의존성 목록 (의존성 → 넣을 configuration 들)
+            Map<String, Set<String>> extraDependencyMap = new java.util.LinkedHashMap<>();
             // 추가할 라이선스 목록
             Set<String> extraLicenses = new HashSet<>();
 
-            analyzeDynamicSourceInfo(project, variantIds, extraSources, excludedSources, extraDependencyMap,
-                    extraLicenses);
+            analyzeDynamicSourceInfo(project, extraSources, excludedSources, extraDependencyMap, extraLicenses);
 
-            // 1. 동적 의존성 주입 (Dynamic Dependency Injection) 및 추가 파일/variantId 정보 수집
+            // 1. 동적 의존성 주입 (Dynamic Dependency Injection)
             injectDynamicDependencies(p, extraDependencyMap);
 
             // 2. 추가/제외 소스 파일 토글
@@ -336,18 +333,17 @@ public class S2BuildUtils {
      * <p>
      * <b>[한국어 설명]</b>
      * </p>
-     * Variant ID, 추가 소스, 제외 소스 정보 등을 분석하여 동적 설정을 수립합니다.
+     * 추가 소스, 제외 소스 정보 등을 분석하여 동적 설정을 수립합니다.
      *
      * @param project            The Gradle project instance | Gradle 프로젝트 객체
-     * @param variantIds         List of variant IDs to add | 추가할 Variant ID 목록
      * @param extraSources       List of extra sources to add | 추가할 소스 목록
      * @param excludedSources    List of sources to exclude | 제외할 소스 목록
      * @param extraDependencyMap Map of dependencies to add | 추가할 의존성 목록
      * @param extraLicenses      List of licenses to add | 추가할 라이선스 목록
      */
     @SuppressWarnings("unchecked")
-    private static void analyzeDynamicSourceInfo(Project project, Set<String> variantIds, Set<String> extraSources,
-            Set<String> excludedSources, Map<String, String> extraDependencyMap, Set<String> extraLicenses) {
+    private static void analyzeDynamicSourceInfo(Project project, Set<String> extraSources,
+            Set<String> excludedSources, Map<String, Set<String>> extraDependencyMap, Set<String> extraLicenses) {
         Object activeFeaturesObj = setting(project, "activeFeatures");
         Object dynamicSourceInfoMapObj = setting(project, "dynamicSourceInfoMap");
         Object excludedSourcesObj = setting(project, "excludedSources");
@@ -370,10 +366,6 @@ public class S2BuildUtils {
                 if (dynamicSourceInfoObj instanceof Map) {
                     Map<String, ?> dynamicSourceInfo = (Map<String, ?>) dynamicSourceInfoObj;
                     if (activeFeatures.contains(key)) {
-                        Optional.ofNullable(dynamicSourceInfo.get("variantId"))
-                                .map(String.class::cast)
-                                .ifPresent(variantIds::add);
-
                         Optional.ofNullable(dynamicSourceInfo.get("sources"))
                                 .map(val -> (Collection<String>) val)
                                 .ifPresent(extraSources::addAll);
@@ -402,7 +394,9 @@ public class S2BuildUtils {
                                                                 ? group + ":" + name + ":" + version
                                                                 : group + ":" + name;
 
-                                                        extraDependencyMap.put(notation, config);
+                                                        extraDependencyMap
+                                                                .computeIfAbsent(notation, k -> new LinkedHashSet<>())
+                                                                .add(config);
                                                     }
                                                 }));
                     } else {
@@ -420,6 +414,11 @@ public class S2BuildUtils {
             }
         }
 
+        // 활성 기능과 비활성 기능이 같은 소스를 쓰면 활성 기능에 필요하므로 제외하지 않는다 (아래 excludedSources 는 항상 제외)
+        Set<String> activeSources = new HashSet<>();
+        extraSources.stream().filter(Objects::nonNull).map(S2BuildUtils::normalizeSourcePath).forEach(activeSources::add);
+        excludedSources.removeIf(source -> activeSources.contains(normalizeSourcePath(source)));
+
         Optional.ofNullable(excludedSourcesObj)
                 .map(val -> (Collection<String>) val)
                 .ifPresent(
@@ -428,6 +427,15 @@ public class S2BuildUtils {
                                 .map(String::valueOf)
                                 .filter(source -> !source.isBlank())
                                 .forEach(excludedSources::add));
+    }
+
+    /** A source path without surrounding blanks, a leading {@code /} and the {@code .txt} of a disabled source | 비교용 소스 경로 (공백·앞의 /·.txt 제거) */
+    private static String normalizeSourcePath(String source) {
+        String path = source.trim();
+        if (path.startsWith("/")) {
+            path = path.substring(1);
+        }
+        return path.endsWith(".txt") ? path.substring(0, path.length() - 4) : path;
     }
 
     /**
@@ -441,9 +449,8 @@ public class S2BuildUtils {
      * @param project            The Gradle project instance | Gradle 프로젝트 객체
      * @param extraDependencyMap Map of dependencies to be added | 추가할 의존성 맵 데이터
      */
-    private static void injectDynamicDependencies(Project project, Map<String, String> extraDependencyMap) {
-        for (String notation : extraDependencyMap.keySet()) {
-            String config = extraDependencyMap.get(notation);
+    private static void injectDynamicDependencies(Project project, Map<String, Set<String>> extraDependencyMap) {
+        extraDependencyMap.forEach((notation, configurations) -> configurations.forEach(config -> {
             try {
                 project.getDependencies().add(config, notation);
                 info(project, "   ➕ 의존성 추가 [" + config + "]: " + notation,
@@ -452,7 +459,7 @@ public class S2BuildUtils {
                 warn(project, "   ⚠️ 의존성 추가 실패: " + notation + " -> " + e.getMessage(),
                         "   ⚠️ Failed to add dependency: " + notation + " -> " + e.getMessage());
             }
-        }
+        }));
     }
 
     /**
@@ -492,14 +499,7 @@ public class S2BuildUtils {
             if (extraSource == null || extraSource.isBlank()) {
                 continue;
             }
-            String cleanSource = extraSource.trim();
-            if (cleanSource.startsWith("/")) {
-                cleanSource = cleanSource.substring(1);
-            }
-            String fullPathBase = javaSourceRoot + cleanSource;
-            if (fullPathBase.endsWith(".txt")) {
-                fullPathBase = fullPathBase.substring(0, fullPathBase.length() - 4);
-            }
+            String fullPathBase = javaSourceRoot + normalizeSourcePath(extraSource);
 
             toggleSource(project, project.file(fullPathBase + ".txt"), project.file(fullPathBase));
         }
@@ -508,14 +508,7 @@ public class S2BuildUtils {
             if (excludedSource == null || excludedSource.isBlank()) {
                 continue;
             }
-            String cleanExcluded = excludedSource.trim();
-            if (cleanExcluded.startsWith("/")) {
-                cleanExcluded = cleanExcluded.substring(1);
-            }
-            String fullPathBase = javaSourceRoot + cleanExcluded;
-            if (fullPathBase.endsWith(".txt")) {
-                fullPathBase = fullPathBase.substring(0, fullPathBase.length() - 4);
-            }
+            String fullPathBase = javaSourceRoot + normalizeSourcePath(excludedSource);
 
             toggleSource(project, project.file(fullPathBase), project.file(fullPathBase + ".txt"));
         }
@@ -946,7 +939,7 @@ public class S2BuildUtils {
             StringBuilder regexBuilder = new StringBuilder();
 
             for (int i = 0; i < literals.length; i++) {
-                if (!literals[i].isBlank()) {
+                if (!literals[i].isEmpty()) {
                     regexBuilder.append(Pattern.quote(literals[i]));
                 }
                 if (i < placeholders.size()) {
@@ -1575,11 +1568,7 @@ public class S2BuildUtils {
         if (distributions != null) {
             distributions.getByName("main").contents(contents -> {
                 // 1. 추가 파일 (라이선스 등)
-                if (extraFiles != null && !extraFiles.isEmpty()) {
-                    contents.from(project.getRootDir(), copySpec -> {
-                        copySpec.include(extraFiles);
-                    });
-                }
+                addProjectFiles(contents, project, extraFiles);
 
                 // 2. 최종 JAR (lib 폴더)
                 contents.from(project.getTasks().named("jar"), copySpec -> {
@@ -1598,6 +1587,41 @@ public class S2BuildUtils {
             project.getTasks().named("distZip", org.gradle.api.tasks.bundling.Zip.class).configure(task -> {
                 task.setDuplicatesStrategy(org.gradle.api.file.DuplicatesStrategy.EXCLUDE);
             });
+        }
+    }
+
+    /**
+     * Adds files at the same relative path. Like {@link #includeExtraFiles(Jar, Project, Set)}, paths are relative to the
+     * project; a file missing there is taken from the root project.
+     * <p>
+     * <b>[한국어 설명]</b>
+     * </p>
+     * 파일을 같은 상대 경로에 넣습니다. {@link #includeExtraFiles(Jar, Project, Set)}처럼 프로젝트 기준 경로이고, 거기 없으면 루트 프로젝트에서
+     * 찾습니다.
+     *
+     * @param target  Where to add the files | 파일을 넣을 대상
+     * @param project The Gradle project instance | Gradle 프로젝트 객체
+     * @param paths   Relative paths | 상대 경로 목록
+     */
+    private static void addProjectFiles(org.gradle.api.file.CopySpec target, Project project, Set<String> paths) {
+        if (paths == null) {
+            return;
+        }
+        File buildDir = project.getLayout().getBuildDirectory().get().getAsFile();
+        for (String path : paths) {
+            File file = project.file(path);
+            if (!file.exists()) {
+                file = project.getRootProject().file(path);
+            }
+            if (file.toPath().startsWith(buildDir.toPath())) {
+                // build 폴더에 만든 파일 (예: 동적 NOTICE)
+                target.from(file, spec -> spec.into("licenses"));
+            } else if (file.isDirectory()) {
+                target.from(file, spec -> spec.into(path));
+            } else {
+                String folder = path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : "";
+                target.from(file, spec -> spec.into(folder));
+            }
         }
     }
 
@@ -1872,20 +1896,10 @@ public class S2BuildUtils {
             task.from(sourceSets.getByName("main").getOutput());
 
             // 라이선스 파일 포함
-            if (licensePaths != null && !licensePaths.isEmpty()) {
-                task.from(project.getRootDir(), spec -> {
-                    spec.include(licensePaths);
-                });
-            }
+            addProjectFiles(task, project, licensePaths);
 
             // Manifest 설정
-            task.manifest(manifest -> {
-                Map<String, String> attributes = new HashMap<>();
-                attributes.put("Implementation-Title", project.getName());
-                attributes.put("Implementation-Version", String.valueOf(version));
-                attributes.put("Built-JDK", System.getProperty("java.version"));
-                manifest.attributes(attributes);
-            });
+            applyManifest(task, project, version);
         });
     }
 
@@ -2083,8 +2097,8 @@ public class S2BuildUtils {
             return;
         }
 
-        JavaVersion toolchainVersion = findProperty(project, "javaVersion", JavaVersion.class, JavaVersion.current());
-        JavaVersion releaseVersion = findProperty(project, "releaseCompatibility", JavaVersion.class, toolchainVersion);
+        JavaVersion toolchainVersion = javaVersionProperty(project, "javaVersion", JavaVersion.current());
+        JavaVersion releaseVersion = javaVersionProperty(project, "releaseCompatibility", toolchainVersion);
 
         project.getExtensions().configure(org.gradle.api.plugins.JavaPluginExtension.class, java -> {
             java.toolchain(toolchain -> toolchain.getLanguageVersion()
@@ -2127,6 +2141,34 @@ public class S2BuildUtils {
     }
 
     /**
+     * Looks up a Java version extra property given as {@link JavaVersion}, a number or text ({@code 21}, {@code "21"}).
+     * Anything else fails instead of silently building for another version.
+     * <p>
+     * <b>[한국어 설명]</b>
+     * </p>
+     * Java 버전 extra 프로퍼티를 찾습니다. {@link JavaVersion}, 숫자, 문자열({@code 21}, {@code "21"})을 받습니다. 알 수 없는 값이면 다른
+     * 버전으로 조용히 빌드하지 않고 실패합니다.
+     *
+     * @param project  The Gradle project instance | Gradle 프로젝트 객체
+     * @param key      Extra property name | extra 프로퍼티 이름
+     * @param fallback Value to use when not found | 값을 찾지 못했을 때 사용할 기본값
+     * @return The Java version, or {@code fallback} | Java 버전, 없으면 {@code fallback}
+     */
+    private static JavaVersion javaVersionProperty(Project project, String key, JavaVersion fallback) {
+        Object value = findProperty(project, key, Object.class, null);
+        if (value == null) {
+            return fallback;
+        }
+        try {
+            return JavaVersion.toVersion(value instanceof CharSequence ? value.toString().trim() : value);
+        } catch (IllegalArgumentException e) {
+            throw new org.gradle.api.GradleException(isKorean()
+                    ? "❌ [Java 호환성] '" + key + "' 값을 Java 버전으로 읽을 수 없습니다: " + value
+                    : "❌ [Java Compatibility] Cannot read '" + key + "' as a Java version: " + value, e);
+        }
+    }
+
+    /**
      * Registers the {@code copyDependencies} task.
      * <p>
      * This task copies all runtime dependencies into a specific directory,
@@ -2147,6 +2189,7 @@ public class S2BuildUtils {
         project.getTasks().register("copyDependencies", Copy.class, task -> {
             // Lazy configuration via provider
             task.from(project.getProviders().provider(() -> {
+                boolean gradlePlugin = project.getPluginManager().hasPlugin("java-gradle-plugin");
                 List<File> filesToCopy = new ArrayList<>();
                 org.gradle.api.artifacts.Configuration runtimeConfig = project.getConfigurations()
                         .findByName("runtimeClasspath");
@@ -2163,14 +2206,9 @@ public class S2BuildUtils {
 
                         // 2. Gradle 시스템 라이브러리 및 빌드 도구 제외
                         // (Gradle Plugin 프로젝트 특성상 runtimeClasspath에 Gradle API가 포함될 수 있음)
-                        String group = artifact.getModuleVersion().getId().getGroup();
-                        if (group != null) {
-                            if (group.startsWith("org.gradle") ||
-                                    group.startsWith("org.codehaus.groovy") || // Gradle bundled Groovy
-                                    group.startsWith("org.jetbrains.kotlin") || // Gradle bundled Kotlin
-                                    group.startsWith("ant")) { // Often bundled with Gradle
-                                continue;
-                            }
+                        // 그 밖의 프로젝트에서는 Kotlin·Groovy 도 실행에 필요한 일반 의존성이다
+                        if (gradlePlugin && isBundledWithGradle(artifact.getModuleVersion().getId().getGroup())) {
+                            continue;
                         }
 
                         filesToCopy.add(artifact.getFile());
@@ -2185,6 +2223,13 @@ public class S2BuildUtils {
             // 중복 파일 허용 (여러 모듈이 동일 라이브러리 의존 시)
             task.setDuplicatesStrategy(DuplicatesStrategy.INCLUDE);
         });
+    }
+
+    /** Whether Gradle itself ships the libraries of this group (the group or its subgroups, not {@code antlr} for {@code ant}) | Gradle 에 들어 있는 그룹인지 (그룹 자신과 하위 그룹만) */
+    private static boolean isBundledWithGradle(String group) {
+        return group != null && java.util.stream.Stream
+                .of("org.gradle", "org.codehaus.groovy", "org.jetbrains.kotlin", "ant")
+                .anyMatch(bundled -> group.equals(bundled) || group.startsWith(bundled + "."));
     }
 
     /**
@@ -2918,18 +2963,18 @@ public class S2BuildUtils {
     public static String computeArtifactSuffix(Project project) {
         StringBuilder suffix = new StringBuilder();
 
-        JavaVersion javaVersion = findProperty(project, "javaVersion", JavaVersion.class, null);
-        JavaVersion baselineJavaVersion = findProperty(project, "baselineJavaVersion", JavaVersion.class, javaVersion);
+        JavaVersion javaVersion = javaVersionProperty(project, "javaVersion", null);
+        JavaVersion baselineJavaVersion = javaVersionProperty(project, "baselineJavaVersion", javaVersion);
         if (javaVersion != null && !javaVersion.equals(baselineJavaVersion)) {
             suffix.append("-java").append(javaVersion.getMajorVersion());
         }
 
-        Set<String> activeFeatures = findProperty(project, "activeFeatures", Set.class,
+        Collection<?> activeFeatures = findProperty(project, "activeFeatures", Collection.class,
                 java.util.Collections.emptySet());
         Map<String, Map<String, Object>> dynamicSourceInfoMap = findProperty(project, "dynamicSourceInfoMap", Map.class,
                 java.util.Collections.emptyMap());
-        for (String feature : activeFeatures) {
-            Map<String, Object> info = dynamicSourceInfoMap.get(feature);
+        for (Object feature : new LinkedHashSet<>(activeFeatures)) {
+            Map<String, Object> info = feature == null ? null : dynamicSourceInfoMap.get(feature.toString());
             Object variantId = info != null ? info.get("variantId") : null;
             if (variantId != null) {
                 suffix.append("-").append(variantId);
@@ -3188,39 +3233,7 @@ public class S2BuildUtils {
                                         // 기존 하위 노드 제거 (중복 방지)
                                         dependenciesNode.children().clear();
 
-                                        for (org.gradle.api.artifacts.Dependency dep : apiConfig.getAllDependencies()) {
-                                            String g = dep.getGroup();
-                                            String a = dep.getName();
-                                            String v = dep.getVersion();
-
-                                            // Project Dependency 처리
-                                            if (dep instanceof org.gradle.api.artifacts.ProjectDependency) {
-                                                try {
-                                                    java.lang.reflect.Method getProjectMethod = dep.getClass()
-                                                            .getMethod("getDependencyProject");
-                                                    org.gradle.api.Project depProject = (org.gradle.api.Project) getProjectMethod
-                                                            .invoke(dep);
-                                                    g = depProject.getGroup().toString();
-                                                    a = depProject.getName();
-                                                    v = depProject.getVersion().toString();
-                                                } catch (Exception e) {
-                                                    // Reflection failed or method not found
-                                                    project.getLogger().warn(
-                                                            "⚠️ [Shadow Publish] Failed to resolve ProjectDependency via reflection: "
-                                                                    + e.getMessage());
-                                                }
-                                            }
-
-                                            if (g != null && a != null && !"unspecified".equals(a)) {
-                                                groovy.util.Node depNode = dependenciesNode.appendNode("dependency");
-                                                depNode.appendNode("groupId", g);
-                                                depNode.appendNode("artifactId", a);
-                                                if (v != null && !v.isEmpty() && !"unspecified".equals(v)) {
-                                                    depNode.appendNode("version", v);
-                                                }
-                                                depNode.appendNode("scope", "compile");
-                                            }
-                                        }
+                                        appendApiDependencies(project, apiConfig, root, dependenciesNode);
                                     }
                                 });
                             });
@@ -3229,6 +3242,112 @@ public class S2BuildUtils {
                         }
                     });
         });
+    }
+
+    /**
+     * Writes the {@code api} dependencies into a POM: platforms go to {@code dependencyManagement} as imported BOMs, a
+     * dependency without a version gets the resolved one, and a local project gets the coordinates it publishes.
+     * <p>
+     * <b>[한국어 설명]</b>
+     * </p>
+     * {@code api} 의존성을 POM 에 씁니다: platform 은 {@code dependencyManagement} 에 가져올 BOM 으로, 버전을 적지 않은 의존성은 해석된
+     * 버전으로, 로컬 프로젝트는 그 프로젝트가 배포하는 좌표로 씁니다.
+     *
+     * @param project          The Gradle project instance | Gradle 프로젝트 객체
+     * @param apiConfig        The {@code api} configuration | {@code api} configuration
+     * @param root             POM root node | POM 루트 노드
+     * @param dependenciesNode {@code <dependencies>} node | {@code <dependencies>} 노드
+     */
+    private static void appendApiDependencies(Project project, org.gradle.api.artifacts.Configuration apiConfig,
+            groovy.util.Node root, groovy.util.Node dependenciesNode) {
+        Map<String, String> resolvedVersions = null;
+        for (Dependency dep : apiConfig.getAllDependencies()) {
+            String g = dep.getGroup();
+            String a = dep.getName();
+            String v = dep.getVersion();
+
+            // Project Dependency 처리
+            if (dep instanceof org.gradle.api.artifacts.ProjectDependency projectDependency) {
+                Project target = project.findProject(projectDependency.getPath());
+                var publishing = target == null ? null
+                        : target.getExtensions().findByType(org.gradle.api.publish.PublishingExtension.class);
+                if (publishing != null && publishing.getPublications().findByName("mavenJava") instanceof MavenPublication published) {
+                    g = published.getGroupId();
+                    a = published.getArtifactId();
+                    v = published.getVersion();
+                }
+            }
+
+            if (g == null || a == null || "unspecified".equals(a)) {
+                continue;
+            }
+
+            if (isPlatform(dep)) {
+                appendImportedBom(root, g, a, v);
+                continue;
+            }
+
+            if (v == null || v.isEmpty()) {
+                // 버전을 BOM 이 정하는 의존성 | Version managed by a BOM
+                if (resolvedVersions == null) {
+                    resolvedVersions = new HashMap<>();
+                    for (ResolvedArtifact artifact : project.getConfigurations().getByName("runtimeClasspath")
+                            .getResolvedConfiguration().getResolvedArtifacts()) {
+                        var id = artifact.getModuleVersion().getId();
+                        resolvedVersions.put(id.getGroup() + ":" + id.getName(), id.getVersion());
+                    }
+                }
+                v = resolvedVersions.get(g + ":" + a);
+            }
+
+            groovy.util.Node depNode = dependenciesNode.appendNode("dependency");
+            depNode.appendNode("groupId", g);
+            depNode.appendNode("artifactId", a);
+            if (v != null && !v.isEmpty() && !"unspecified".equals(v)) {
+                depNode.appendNode("version", v);
+            }
+            depNode.appendNode("scope", "compile");
+        }
+    }
+
+    /** Whether a dependency is a platform (BOM) | platform(BOM) 의존성인지 */
+    private static boolean isPlatform(Dependency dependency) {
+        var category = dependency instanceof org.gradle.api.artifacts.ModuleDependency module
+                ? module.getAttributes().getAttribute(org.gradle.api.attributes.Category.CATEGORY_ATTRIBUTE)
+                : null;
+        return category != null && (category.getName().equals(org.gradle.api.attributes.Category.REGULAR_PLATFORM)
+                || category.getName().equals(org.gradle.api.attributes.Category.ENFORCED_PLATFORM));
+    }
+
+    /** Adds a BOM import to {@code dependencyManagement} unless it is there already | 아직 없으면 dependencyManagement 에 BOM 을 추가 */
+    private static void appendImportedBom(groovy.util.Node root, String group, String artifact, String version) {
+        groovy.util.Node management = childNode(root, "dependencyManagement");
+        groovy.util.Node dependencies = childNode(management, "dependencies");
+        for (Object child : dependencies.children()) {
+            if (child instanceof groovy.util.Node node && group.equals(childText(node, "groupId"))
+                    && artifact.equals(childText(node, "artifactId"))) {
+                return;
+            }
+        }
+        groovy.util.Node bom = dependencies.appendNode("dependency");
+        bom.appendNode("groupId", group);
+        bom.appendNode("artifactId", artifact);
+        if (version != null && !version.isEmpty()) {
+            bom.appendNode("version", version);
+        }
+        bom.appendNode("type", "pom");
+        bom.appendNode("scope", "import");
+    }
+
+    /** The first child with this name, created when missing | 이름이 같은 첫 자식 노드, 없으면 만든다 */
+    private static groovy.util.Node childNode(groovy.util.Node parent, String name) {
+        List<?> found = (List<?>) parent.get(name);
+        return found.isEmpty() ? parent.appendNode(name) : (groovy.util.Node) found.get(0);
+    }
+
+    private static String childText(groovy.util.Node parent, String name) {
+        List<?> found = (List<?>) parent.get(name);
+        return found.isEmpty() ? null : ((groovy.util.Node) found.get(0)).text();
     }
 
     /**
@@ -3409,9 +3528,10 @@ public class S2BuildUtils {
                     continue;
                 }
 
-                // Gradle 의존성 치환: implementation 'io.github.devers2:s2-core:x.x.x'
+                // Gradle 의존성 치환: implementation 'io.github.devers2:s2-core:x.x.x', implementation("io.github.devers2:s2-core:x.x.x")
                 Pattern gradleDepPattern = Pattern.compile(
-                        "((?:implementation|api|compileOnly)[ \\t]+['\"](?:io\\.github\\.devers2(?:\\.internal)?):\\Q"
+                        "(\\b(?:api|implementation|compileOnly|compileOnlyApi|runtimeOnly|annotationProcessor|classpath"
+                                + "|test(?:Implementation|CompileOnly|RuntimeOnly))[ \\t]*\\(?[ \\t]*['\"](?:io\\.github\\.devers2(?:\\.internal)?):\\Q"
                                 + artifactId + "\\E:)[^'\"]+(['\"])");
                 content = gradleDepPattern.matcher(content).replaceAll("$1" + ver + "$2");
 
@@ -3450,7 +3570,7 @@ public class S2BuildUtils {
                 String pluginId = entry.getKey();
                 String ver = entry.getValue();
                 Pattern pluginPattern = Pattern.compile(
-                        "(id\\s*[('\"']\\Q" + pluginId + "\\E['\"']\\s*\\)?\\s+version\\s+['\"])[^'\"]+(['\"])");
+                        "(\\bid\\s*\\(?\\s*['\"]\\Q" + pluginId + "\\E['\"']\\s*\\)?\\s+version\\s+['\"])[^'\"]+(['\"])");
                 content = pluginPattern.matcher(content).replaceAll("$1" + ver + "$2");
             }
 
@@ -3468,7 +3588,13 @@ public class S2BuildUtils {
 
             boolean isKorean = "README.ko.md".equals(file.getName()) || file.getName().contains(".ko.");
 
-            if (!depLines.isEmpty()) {
+            Pattern fullBlockPattern = Pattern.compile("\n?" + startMarkerPattern + ".*?" + endMarkerPattern,
+                    Pattern.DOTALL);
+            if (depLines.isEmpty()) {
+                // 안내할 의존성이 없어졌으면 내용만 비운다 (마커는 다시 생겼을 때의 위치로 남긴다)
+                content = fullBlockPattern.matcher(content)
+                        .replaceAll(Matcher.quoteReplacement("\n" + stdStartMarker + "\n\n" + stdEndMarker));
+            } else {
                 StringBuilder depsBlock = new StringBuilder();
                 depsBlock.append("\n").append(stdStartMarker).append("\n\n---\n\n");
                 if (isKorean) {
@@ -3489,11 +3615,9 @@ public class S2BuildUtils {
                 depsBlock.append("}\n```\n\n").append(stdEndMarker);
 
                 // 4. 기존 블록 교체 또는 추가 로직임
-                Pattern fullBlockPattern = Pattern.compile("\n?" + startMarkerPattern + ".*?" + endMarkerPattern,
-                        Pattern.DOTALL);
                 if (fullBlockPattern.matcher(content).find()) {
                     // 기존에 어떤 형태의 마커가 있든 새 블록으로 교체함 (중복 방지 핵심)
-                    content = fullBlockPattern.matcher(content).replaceAll(depsBlock.toString());
+                    content = fullBlockPattern.matcher(content).replaceAll(Matcher.quoteReplacement(depsBlock.toString()));
                 } else if ("README.md".equals(file.getName())) {
                     // 마커가 없는 경우: 기본 영문 메인 README.md에만 파일 끝에 추가함 (다국어 서브 문서에 원치 않는 내용 강제 삽입 방지)
                     content = content.trim() + "\n\n" + depsBlock.toString();
@@ -3853,7 +3977,22 @@ public class S2BuildUtils {
             }
             File tempNoticeFile = new File(tempOutputDir, "NOTICE");
 
-            Files.write(tempNoticeFile.toPath(), newContent.getBytes(StandardCharsets.UTF_8));
+            byte[] noticeBytes = newContent.getBytes(StandardCharsets.UTF_8);
+            Files.write(tempNoticeFile.toPath(), noticeBytes);
+
+            // 설정 단계에 build 폴더에 만들므로 'clean jar' 처럼 clean 을 함께 실행하면 지워진다 → clean 뒤에 다시 쓴다
+            project.getTasks().withType(org.gradle.api.tasks.Delete.class).configureEach(task -> {
+                if (org.gradle.language.base.plugins.LifecycleBasePlugin.CLEAN_TASK_NAME.equals(task.getName())) {
+                    task.doLast(t -> {
+                        try {
+                            Files.createDirectories(tempNoticeFile.toPath().getParent());
+                            Files.write(tempNoticeFile.toPath(), noticeBytes);
+                        } catch (IOException e) {
+                            throw new org.gradle.api.GradleException("Failed to write " + tempNoticeFile, e);
+                        }
+                    });
+                }
+            });
             return tempNoticeFile;
 
         } catch (IOException e) {
