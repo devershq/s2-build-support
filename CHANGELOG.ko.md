@@ -27,6 +27,8 @@
   `ClassCastException` 이 나던 문제를 고쳤습니다.
 - **`META-INF/services`**: Fat JAR 와 Shadow JAR 에 같은 서비스 파일이 여럿이면 첫 파일만 남아 다른 라이브러리의 구현이 빠졌습니다. 이제 병합하고,
   Shadow 에서는 재배치한 클래스 이름으로 바꿉니다(이전에는 원래 이름이 남아 `ServiceLoader` 가 찾지 못함).
+- **Spring 등록 파일**(`spring.factories`, `aot.factories`, `*.imports`, `*.replacements`, `spring.handlers`·`schemas`·`tooling`·`components`,
+  `spring-autoconfigure-metadata.properties`)도 Fat JAR 와 Shadow JAR 에서 병합합니다. 이전에는 첫 라이브러리의 파일만 남았습니다.
 - Shadow 빌드에서도 로컬 프로젝트의 Fat JAR 에 든 옛 버전 대신 앱이 해석한 버전이 들어갑니다.
 - Central Portal 업로드가 응답 없는 서버를 끝없이 기다렸습니다. 이제 10분으로 제한합니다.
 - **Shadow 배포 POM**: `api platform(...)` 이 일반 의존성으로, BOM 이 버전을 정하는 의존성이 버전 없이 들어갔습니다. 이제 `dependencyManagement` 와

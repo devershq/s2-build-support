@@ -1224,17 +1224,20 @@ public class S2BuildUtils {
             if (!file.exists()) {
                 file = project.getRootProject().file(path);
             }
-            if (file.toPath().startsWith(buildDir.toPath())) {
-                // build 폴더에 만든 파일 (예: 동적 NOTICE)
-                String folder = file.getName().equals("NOTICE") ? "licenses" : "";
-                target.from(file, spec -> spec.into(folder));
-            } else if (file.isDirectory()) {
-                target.from(file, spec -> spec.into(path));
-            } else {
-                String folder = path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : "";
-                target.from(file, spec -> spec.into(folder));
-            }
+            String folder = file.isDirectory() && !file.toPath().startsWith(buildDir.toPath()) ? path
+                    : extraFileFolder(project, path, file);
+            target.from(file, spec -> spec.into(folder));
         }
+    }
+
+    /** Folder in the archive for an extra file | 추가 파일이 들어갈 아카이브 안의 폴더 */
+    private static String extraFileFolder(Project project, String path, File file) {
+        // build 디렉토리 내에 생성된 파일 (예: 동적 NOTICE) | Generated files such as the dynamic NOTICE
+        if (file.toPath().startsWith(project.getLayout().getBuildDirectory().get().getAsFile().toPath())) {
+            return file.getName().equals("NOTICE") ? "licenses" : "";
+        }
+        // 경로가 포함된 파일 (예: licenses/LICENSE-MIT) -> 상위 디렉토리 유지
+        return path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : "";
     }
 
     /**
@@ -1816,45 +1819,19 @@ public class S2BuildUtils {
         if (extraFiles != null && !extraFiles.isEmpty()) {
             project.getLogger().lifecycle("📋 [JAR Packaging] Including extra files into " + jarTask.getName());
 
-            String buildDirPath = project.getLayout().getBuildDirectory().get().getAsFile().getAbsolutePath();
-
             for (String filePath : extraFiles) {
                 // 1. 프로젝트 기준 탐색
                 File file = project.file(filePath);
 
                 if (file.exists()) {
-                    String source = "projectDir";
-
-                    // 만약 파일이 build 디렉토리 내에 생성된 것이라면 (예: 동적 NOTICE)
-                    // 파일명과 폴더 구조를 유지하여 포함한다.
-                    if (file.getAbsolutePath().startsWith(buildDirPath)) {
-                        String fileName = file.getName();
-                        if (fileName.equals("NOTICE")) {
-                            jarTask.from(file, copySpec -> copySpec.into("licenses"));
-                        } else {
-                            jarTask.from(file);
-                        }
-                        continue;
-                    }
-
                     if (file.isDirectory()) {
                         // 디렉토리인 경우 fileTree 사용
-                        project.getLogger().lifecycle("   ✅ Adding directory [" + source + "]: " + filePath);
+                        project.getLogger().lifecycle("   ✅ Adding directory [projectDir]: " + filePath);
                         jarTask.from(project.fileTree(file));
-                    } else if (filePath.contains("/")) {
-                        // 경로가 포함된 파일 (예: licenses/LICENSE-MIT) -> 상위 디렉토리 유지
-                        String parentPath = filePath.substring(0, filePath.lastIndexOf("/"));
-                        project.getLogger().lifecycle(
-                                "   ✅ Adding file [" + source + "]: " + filePath + " -> " + parentPath + "/");
-
-                        File finalFile = file;
-                        jarTask.from(finalFile, copySpec -> {
-                            copySpec.into(parentPath);
-                        });
                     } else {
-                        // 루트 레벨 파일 (예: README.md) -> 루트에 저장
-                        project.getLogger().lifecycle("   ✅ Adding root file [" + source + "]: " + filePath);
-                        jarTask.from(file);
+                        String folder = extraFileFolder(project, filePath, file);
+                        project.getLogger().lifecycle("   ✅ Adding file [projectDir]: " + filePath + " -> " + folder + "/");
+                        jarTask.from(file, copySpec -> copySpec.into(folder));
                     }
                 } else {
                     project.getLogger().warn("   ⚠️  File not found: " + filePath + " (checked projectDir)");

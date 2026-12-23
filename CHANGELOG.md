@@ -27,6 +27,8 @@
   (`com.acme`); a text `enableSourceJar` threw `ClassCastException`.
 - **`META-INF/services`**: when several files declared the same service, the Fat JAR and the Shadow JAR kept only the first and lost the providers of the
   other libraries. The files are now merged, and in Shadow mode they name the relocated classes (the original names stayed, so `ServiceLoader` failed).
+- **Spring registration files** (`spring.factories`, `aot.factories`, `*.imports`, `*.replacements`, `spring.handlers`, `schemas`, `tooling`, `components`,
+  `spring-autoconfigure-metadata.properties`) are merged in the Fat JAR and the Shadow JAR as well. Only the first library's file was kept before.
 - A Shadow build, too, now takes the version the app resolved instead of the older copy inside a local project's Fat JAR.
 - The Central Portal upload waited forever for a server that does not respond. It is now limited to 10 minutes.
 - **Shadow publishing POM**: `api platform(...)` was written as an ordinary dependency and BOM-managed dependencies had no version. They now go to

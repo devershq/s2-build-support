@@ -28,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.jar.JarOutputStream;
@@ -60,11 +61,18 @@ final class TestProjects {
 
     /** {@code provider} 면 클래스가 Runnable 서비스의 구현이고, JAR 에 {@code META-INF/services/java.lang.Runnable} 이 들어간다 */
     void library(String name, String version, String className, boolean provider) throws IOException {
+        library(name, version, className, provider,
+                provider ? Map.of(RUNNABLE_SERVICE, "# " + name + "\n" + className) : Map.of()); // 마지막 줄바꿈 없음
+    }
+
+    /** {@code files}: JAR 에 함께 넣을 파일 (경로 → 내용) */
+    void library(String name, String version, String className, boolean runnable, Map<String, String> files)
+            throws IOException {
         int dot = className.lastIndexOf('.');
         Path work = Files.createTempDirectory(dir, "lib");
         Path source = write(work.resolve(className.substring(dot + 1) + ".java"),
                 "package " + className.substring(0, dot) + "; public class " + className.substring(dot + 1)
-                        + (provider ? " implements Runnable { public void run() {}" : " {") + " public static String V = \"version " + version + "\"; }");
+                        + (runnable ? " implements Runnable { public void run() {}" : " {") + " public static String V = \"version " + version + "\"; }");
         Path classes = Files.createDirectories(work.resolve("classes"));
         assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", classes.toString(),
                 source.toString()));
@@ -73,9 +81,9 @@ final class TestProjects {
         try (var jar = new JarOutputStream(Files.newOutputStream(module.resolve(name + "-" + version + ".jar")))) {
             jar.putNextEntry(new JarEntry(entry));
             jar.write(Files.readAllBytes(classes.resolve(entry)));
-            if (provider) {
-                jar.putNextEntry(new JarEntry(RUNNABLE_SERVICE));
-                jar.write(("# " + name + "\n" + className).getBytes(StandardCharsets.UTF_8)); // 마지막 줄바꿈 없음
+            for (Map.Entry<String, String> file : files.entrySet()) {
+                jar.putNextEntry(new JarEntry(file.getKey()));
+                jar.write(file.getValue().getBytes(StandardCharsets.UTF_8));
             }
         }
         write(module.resolve(name + "-" + version + ".pom"), """

@@ -220,11 +220,12 @@ final class ShadowPackaging {
         // 중복 파일 처리 전략
         shadowJar.setDuplicatesStrategy(DuplicatesStrategy.EXCLUDE);
 
-        // 서비스 파일은 병합한다. 재배치한 클래스 이름도 이때 파일 이름·내용에 반영된다. EXCLUDE 면 중복이 병합 전에 버려지므로
+        // 서비스 파일과 Spring 등록 파일은 병합한다. 재배치한 클래스 이름도 이때 파일 이름·내용에 반영된다. EXCLUDE 면 중복이 병합 전에 버려지므로
         // 이 파일들만 INCLUDE 로 둔다 (Groovy 확장 모듈은 형식이 달라 병합 대상이 아님)
         shadowJar.mergeServiceFiles();
-        shadowJar.filesMatching("META-INF/services/*", details -> {
-            if (!FatJarPackaging.GROOVY_EXTENSION_MODULE.equals(details.getName())) {
+        shadowJar.transform(new SpringFilesTransformer());
+        shadowJar.filesMatching(RegistrationFiles.PATTERNS, details -> {
+            if (!RegistrationFiles.GROOVY_EXTENSION_MODULE.equals(details.getPath())) {
                 details.setDuplicatesStrategy(DuplicatesStrategy.INCLUDE);
             }
         });
