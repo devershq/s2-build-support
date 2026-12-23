@@ -233,6 +233,66 @@ class ShadowRelocationTest {
     }
 
     @Test
+    @DisplayName("서비스 파일은 병합되고 재배치한 클래스 이름으로 바뀌어 ServiceLoader 가 모두 찾는다")
+    void serviceFilesAreMergedAndRelocated() throws Exception {
+        TestProjects projects = new TestProjects(dir);
+        projects.library("one", "1.0", "a.one.One", true);
+        projects.library("two", "1.0", "a.two.Two", true);
+        Path project = dir.resolve("demo");
+        TestProjects.write(project.resolve("settings.gradle"), "rootProject.name = 'demo'");
+        TestProjects.write(project.resolve("src/main/resources/" + TestProjects.RUNNABLE_SERVICE), "demo.X\n");
+        TestProjects.write(project.resolve("src/main/java/demo/X.java"), """
+                package demo;
+                public class X implements Runnable {
+                    public void run() {}
+                    public static void main(String[] args) {
+                        for (Runnable found : java.util.ServiceLoader.load(Runnable.class)) {
+                            System.out.println("FOUND " + found.getClass().getName());
+                        }
+                    }
+                }
+                """);
+        TestProjects.write(project.resolve("build.gradle"),
+                projects.script("id 'com.gradleup.shadow'", "ext.shadedPackagePrefix = 'x.shaded'\n"
+                        + "ext.artifactTestClassNames = ['demo.X']\n"
+                        + "dependencies { implementation 'test:one:1.0', 'test:two:1.0' }"));
+
+        TestProjects.run(project, "testArtifact");
+
+        String providers = TestProjects.text(project.resolve("build/libs/demo-1.0.jar"), TestProjects.RUNNABLE_SERVICE);
+        assertEquals(java.util.List.of("demo.X", "x.shaded.a.one.One", "x.shaded.a.two.Two"),
+                providers.lines().filter(line -> !line.isBlank() && !line.startsWith("#")).sorted().toList());
+        // 최종 JAR 만으로 실행해도 모두 찾는다
+        Process process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
+                project.resolve("build/libs/demo-1.0.jar").toString(), "demo.X").redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes());
+        assertEquals(3, output.lines().filter(line -> line.startsWith("FOUND ")).count(), output);
+    }
+
+    @Test
+    @DisplayName("Shadow 빌드에도 로컬 프로젝트의 Fat JAR 에 든 옛 버전이 아니라 앱이 해석한 버전이 들어간다")
+    void theResolvedVersionWinsInShadowMode() throws Exception {
+        TestProjects projects = new TestProjects(dir);
+        projects.library("lib", "1.0", "a.lib.Lib");
+        projects.library("lib", "2.0", "a.lib.Lib");
+        Path root = dir.resolve("multi");
+        TestProjects.write(root.resolve("settings.gradle"), "rootProject.name = 'multi'\ninclude 'fat', 'app'");
+        TestProjects.write(root.resolve("fat/build.gradle"),
+                projects.script("", "dependencies { implementation 'test:lib:1.0' }"));
+        TestProjects.write(root.resolve("fat/src/main/java/fat/F.java"), "package fat; public class F { a.lib.Lib lib; }");
+        TestProjects.write(root.resolve("app/build.gradle"),
+                projects.script("id 'com.gradleup.shadow'", "ext.shadedPackagePrefix = 'x.shaded'\n"
+                        + "dependencies { implementation project(':fat'); implementation 'test:lib:2.0' }"));
+
+        TestProjects.run(root, ":app:assemble");
+
+        Path jar = root.resolve("app/build/libs/app-1.0.jar");
+        assertTrue(TestProjects.entries(jar).contains("fat/F.class") || TestProjects.entries(jar).contains("x/shaded/fat/F.class"),
+                TestProjects.entries(jar).toString());
+        assertTrue(TestProjects.text(jar, "x/shaded/a/lib/Lib.class").contains("version 2.0"));
+    }
+
+    @Test
     @DisplayName("의존성과 앞 두 단계 패키지가 같아도 프로젝트 자신과 api 로컬 프로젝트의 클래스는 옮기지 않는다")
     void ownPackagesAreNotRelocated() throws Exception {
         TestProjects projects = new TestProjects(dir);

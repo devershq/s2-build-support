@@ -106,6 +106,7 @@ final class FatJarPackaging {
 
         // Dependency license files, kept per dependency so none is dropped as a duplicate | 의존성 라이선스 파일을 의존성별로 보존 (중복으로 버려지지 않도록)
         final var dependencyNotices = fatJarWanted ? registerDependencyNoticesTask(project, buildFatJar) : null;
+        final var serviceFiles = fatJarWanted ? registerServiceFilesTask(project, buildFatJar) : null;
 
         project.getTasks().named("jar", Jar.class).configure(task -> {
             // [Fix] Gradle 9.2.1+ Implicit Dependency Error 해결
@@ -128,6 +129,20 @@ final class FatJarPackaging {
                     spec.from(dependencyNotices);
                     spec.exclude(details -> !buildFatJar.get());
                     spec.setIncludeEmptyDirs(false);
+                });
+
+                // 의존성의 서비스 파일은 fatJarSources 에서 빠지고, 프로젝트 자신의 것은 여기서 뺀 뒤 병합한 파일을 넣는다
+                task.into("META-INF/services", spec -> {
+                    spec.from(serviceFiles);
+                    spec.exclude(details -> !buildFatJar.get());
+                    spec.setIncludeEmptyDirs(false);
+                });
+                var ownOutput = mainOutput(project);
+                task.filesMatching("META-INF/services/*", details -> {
+                    if (buildFatJar.get() && ownOutput.getFiles().stream()
+                            .anyMatch(dir -> details.getFile().toPath().startsWith(dir.toPath()))) {
+                        details.exclude();
+                    }
                 });
             }
 
@@ -164,14 +179,8 @@ final class FatJarPackaging {
      */
     private static List<Object> fatJarSources(Project project, Set<ResolvedArtifactResult> artifacts,
             org.gradle.api.artifacts.result.ResolvedComponentResult root) {
-        Set<String> changedModules = modulesResolvedToAnotherVersion(root);
         Set<String> resolvedEntries = new HashSet<>();
-        for (ResolvedArtifactResult artifact : artifacts) {
-            if (artifact.getId().getComponentIdentifier() instanceof ModuleComponentIdentifier module
-                    && changedModules.contains(module.getGroup() + ":" + module.getModule())) {
-                addLibraryEntries(artifact.getFile(), resolvedEntries);
-            }
-        }
+        filesResolvedToAnotherVersion(artifacts, root).forEach(file -> addLibraryEntries(file, resolvedEntries));
 
         List<Object> sources = new ArrayList<>();
         for (ResolvedArtifactResult artifact : artifacts) {
@@ -183,6 +192,7 @@ final class FatJarPackaging {
             org.gradle.api.file.FileTree tree = file.isDirectory() ? project.fileTree(file) : project.zipTree(file);
             sources.add(tree.matching(filter -> {
                 filter.exclude(DEPENDENCY_NOTICE_PATTERNS);
+                filter.exclude("META-INF/services/*"); // registerServiceFilesTask 가 병합해 넣는다
                 if (localProject && !resolvedEntries.isEmpty()) {
                     filter.exclude(details -> !details.isDirectory()
                             && resolvedEntries.contains(details.getRelativePath().getPathString()));
@@ -190,6 +200,20 @@ final class FatJarPackaging {
             }));
         }
         return sources;
+    }
+
+    /** Files of the libraries some component asked for in another version than the resolved one | 요청한 버전과 다른 버전으로 해석된 라이브러리 파일 */
+    static Set<File> filesResolvedToAnotherVersion(Set<ResolvedArtifactResult> artifacts,
+            org.gradle.api.artifacts.result.ResolvedComponentResult root) {
+        Set<String> modules = modulesResolvedToAnotherVersion(root);
+        Set<File> files = new java.util.LinkedHashSet<>();
+        for (ResolvedArtifactResult artifact : artifacts) {
+            if (artifact.getId().getComponentIdentifier() instanceof ModuleComponentIdentifier module
+                    && modules.contains(module.getGroup() + ":" + module.getModule())) {
+                files.add(artifact.getFile());
+            }
+        }
+        return files;
     }
 
     /** Modules ({@code group:name}) some component asked for in another version than the resolved one | 요청한 버전과 다른 버전으로 해석된 모듈 */
@@ -237,6 +261,146 @@ final class FatJarPackaging {
         } catch (IOException e) {
             throw new org.gradle.api.GradleException("Failed to read " + archive, e);
         }
+    }
+
+    /** Not a list of providers but a properties file, so it cannot be merged by line | 구현 목록이 아니라 properties 형식이라 줄 단위로 병합할 수 없는 파일 */
+    static final String GROOVY_EXTENSION_MODULE = "org.codehaus.groovy.runtime.ExtensionModule";
+
+    private static org.gradle.api.file.FileCollection mainOutput(Project project) {
+        return project.getExtensions().getByType(org.gradle.api.tasks.SourceSetContainer.class).getByName("main")
+                .getOutput();
+    }
+
+    /**
+     * Registers a task merging the {@code META-INF/services} files of the project and its dependencies for the Fat JAR.
+     * Libraries often provide the same service, and keeping only the first file would silently lose the other providers.
+     * <p>
+     * <b>[한국어 설명]</b>
+     * </p>
+     * 프로젝트와 의존성의 {@code META-INF/services} 파일을 Fat JAR 용으로 병합하는 태스크를 등록합니다. 여러 라이브러리가 같은 서비스를
+     * 구현하는 일이 흔한데, 첫 파일만 남기면 나머지 구현이 조용히 빠지기 때문입니다.
+     *
+     * @param project     The Gradle project instance | Gradle 프로젝트 객체
+     * @param buildFatJar Whether this build makes the Fat JAR | Fat JAR 를 만드는 빌드인지
+     * @return The task | 태스크
+     */
+    private static org.gradle.api.tasks.TaskProvider<org.gradle.api.Task> registerServiceFilesTask(Project project,
+            org.gradle.api.provider.Provider<Boolean> buildFatJar) {
+        var runtimeConfig = project.getConfigurations().getByName("runtimeClasspath");
+        var ownOutput = mainOutput(project);
+        var outputDir = project.getLayout().getBuildDirectory().dir("tmp/serviceFiles");
+        var incoming = runtimeConfig.getIncoming();
+        var artifacts = incoming.getArtifacts().getResolvedArtifacts();
+        var archives = artifacts.map(results -> results.stream().map(ResolvedArtifactResult::getFile).toList());
+        var localArchives = artifacts.map(results -> results.stream()
+                .filter(artifact -> artifact.getId().getComponentIdentifier() instanceof ProjectComponentIdentifier)
+                .map(ResolvedArtifactResult::getFile).toList());
+        var changedArchives = artifacts.zip(incoming.getResolutionResult().getRootComponent(),
+                (results, root) -> List.copyOf(filesResolvedToAnotherVersion(results, root)));
+        return project.getTasks().register("mergeServiceFiles", task -> {
+            task.setDescription("Merges META-INF/services files of bundled dependencies for the Fat JAR.");
+            task.getInputs().files(runtimeConfig, ownOutput);
+            task.getOutputs().dir(outputDir);
+            task.onlyIf(t -> buildFatJar.get());
+            task.doLast(t -> {
+                List<File> sources = new ArrayList<>(ownOutput.getFiles());
+                sources.addAll(archives.get());
+                try {
+                    mergeServiceFiles(sources, Set.copyOf(localArchives.get()), changedArchives.get(),
+                            outputDir.get().getAsFile().toPath());
+                } catch (IOException e) {
+                    throw new org.gradle.api.GradleException("Failed to merge META-INF/services files", e);
+                }
+            });
+        });
+    }
+
+    /**
+     * Writes one file per service with the providers of every source.
+     * <p>
+     * <b>[한국어 설명]</b>
+     * </p>
+     * 서비스마다 모든 출처의 구현을 모은 파일 하나를 씁니다.
+     *
+     * @param sources         Folders and archives in classpath order | 클래스패스 순서의 폴더·아카이브
+     * @param localArchives   JARs of local projects, which may carry copies of libraries | 라이브러리 사본이 들어 있을 수 있는 로컬 프로젝트 JAR
+     * @param changedArchives Libraries whose copies in local JARs are another version | 로컬 JAR 안의 사본과 버전이 다른 라이브러리
+     * @param target          Output folder, emptied first | 출력 폴더 (먼저 비움)
+     */
+    static void mergeServiceFiles(List<File> sources, Set<File> localArchives, List<File> changedArchives,
+            java.nio.file.Path target) throws IOException {
+        Set<String> changedEntries = new HashSet<>();
+        changedArchives.forEach(file -> addLibraryEntries(file, changedEntries));
+        Set<String> changedPackages = new HashSet<>();
+        changedEntries.forEach(entry -> changedPackages.add(entry.substring(0, entry.lastIndexOf('/'))));
+
+        Map<String, List<String>> merged = new java.util.LinkedHashMap<>();
+        for (File source : sources) {
+            boolean local = localArchives.contains(source);
+            for (Map.Entry<String, String> file : readServiceFiles(source).entrySet()) {
+                List<String> lines = merged.get(file.getKey());
+                boolean first = lines == null;
+                if (first) {
+                    merged.put(file.getKey(), lines = new ArrayList<>());
+                } else if (file.getKey().equals(GROOVY_EXTENSION_MODULE)) {
+                    continue; // 첫 파일만 (병합할 수 없는 형식)
+                }
+                for (String line : file.getValue().lines().toList()) {
+                    String provider = line.replaceFirst("#.*", "").trim();
+                    if (provider.isEmpty() || file.getKey().equals(GROOVY_EXTENSION_MODULE)) {
+                        if (first) {
+                            lines.add(line); // 머리말 주석은 첫 파일의 것만
+                        }
+                        continue;
+                    }
+                    String entry = provider.replace('.', '/') + ".class";
+                    int slash = entry.lastIndexOf('/');
+                    // 옛 버전 사본에만 있던 구현은 해석된 버전에서 없어진 것이므로 뺀다
+                    boolean removed = local && slash > 0 && changedPackages.contains(entry.substring(0, slash))
+                            && !changedEntries.contains(entry);
+                    if (!removed && !lines.contains(provider)) {
+                        lines.add(provider);
+                    }
+                }
+            }
+        }
+
+        if (Files.isDirectory(target)) {
+            try (var old = Files.list(target)) {
+                for (java.nio.file.Path file : old.toList()) {
+                    Files.delete(file);
+                }
+            }
+        }
+        Files.createDirectories(target);
+        for (Map.Entry<String, List<String>> service : merged.entrySet()) {
+            Files.write(target.resolve(service.getKey()), service.getValue()); // UTF-8
+        }
+    }
+
+    /** Files directly under {@code META-INF/services} by name | {@code META-INF/services} 바로 아래 파일 (이름 → 내용) */
+    private static Map<String, String> readServiceFiles(File source) throws IOException {
+        Map<String, String> files = new java.util.TreeMap<>();
+        String folder = "META-INF/services/";
+        if (source.isDirectory()) {
+            File[] found = new File(source, folder).listFiles(File::isFile);
+            for (File file : found == null ? new File[0] : found) {
+                files.put(file.getName(), Files.readString(file.toPath()));
+            }
+        } else if (source.isFile()) {
+            try (var zip = new java.util.zip.ZipFile(source)) {
+                for (ZipEntry entry : zip.stream().toList()) {
+                    String name = entry.getName();
+                    if (!entry.isDirectory() && name.startsWith(folder) && name.indexOf('/', folder.length()) < 0) {
+                        try (var in = zip.getInputStream(entry)) {
+                            files.put(name.substring(folder.length()),
+                                    new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                        }
+                    }
+                }
+            }
+        }
+        return files;
     }
 
     /**

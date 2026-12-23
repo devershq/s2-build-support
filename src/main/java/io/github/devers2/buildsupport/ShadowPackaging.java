@@ -39,6 +39,7 @@ import java.util.Collection;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -219,6 +220,15 @@ final class ShadowPackaging {
         // 중복 파일 처리 전략
         shadowJar.setDuplicatesStrategy(DuplicatesStrategy.EXCLUDE);
 
+        // 서비스 파일은 병합한다. 재배치한 클래스 이름도 이때 파일 이름·내용에 반영된다. EXCLUDE 면 중복이 병합 전에 버려지므로
+        // 이 파일들만 INCLUDE 로 둔다 (Groovy 확장 모듈은 형식이 달라 병합 대상이 아님)
+        shadowJar.mergeServiceFiles();
+        shadowJar.filesMatching("META-INF/services/*", details -> {
+            if (!FatJarPackaging.GROOVY_EXTENSION_MODULE.equals(details.getName())) {
+                details.setDuplicatesStrategy(DuplicatesStrategy.INCLUDE);
+            }
+        });
+
         project.getGradle().getTaskGraph().whenReady(graph -> {
             if (!graph.hasTask(shadowJar)) {
                 return;
@@ -237,9 +247,40 @@ final class ShadowPackaging {
             } else {
                 info(project, "🔧 [Shadow] 빌드 모드: 모든 의존성을 JAR 에 합칩니다.",
                         "🔧 [Shadow] Build Mode: Merging all dependencies into the JAR.");
+                preferResolvedVersions(shadowJar, runtimeClasspath);
             }
             applyRelocations(project, shadowJar, shadedPackagePrefix(project));
         });
+    }
+
+    /**
+     * Merges the libraries this project resolved to another version before everything else. The JAR of a local project may be
+     * a Fat JAR carrying the old version, and of two files with the same path the first one is kept.
+     * <p>
+     * <b>[한국어 설명]</b>
+     * </p>
+     * 이 프로젝트가 다른 버전으로 해석한 라이브러리를 가장 먼저 합칩니다. 로컬 프로젝트의 JAR 는 옛 버전이 든 Fat JAR 일 수 있고, 경로가 같은
+     * 파일은 먼저 들어온 것만 남기 때문입니다.
+     *
+     * @param shadowJar        Shadow JAR task | Shadow JAR 태스크
+     * @param runtimeClasspath The merged configuration, or null | 합치는 configuration, 없으면 null
+     */
+    private static void preferResolvedVersions(com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar shadowJar,
+            org.gradle.api.artifacts.Configuration runtimeClasspath) {
+        if (runtimeClasspath == null) {
+            return;
+        }
+        var incoming = runtimeClasspath.getIncoming();
+        Set<File> resolved = FatJarPackaging.filesResolvedToAnotherVersion(incoming.getArtifacts().getArtifacts(),
+                incoming.getResolutionResult().getRoot());
+        // 사용자가 dependencies { exclude … } 로 뺀 것은 여기 없으므로 다시 들어가지 않는다
+        Set<File> included = new LinkedHashSet<>(shadowJar.getIncludedDependencies().getFiles());
+        Set<File> ordered = new LinkedHashSet<>(resolved);
+        ordered.retainAll(included);
+        if (!ordered.isEmpty()) {
+            ordered.addAll(included);
+            shadowJar.getIncludedDependencies().setFrom(ordered);
+        }
     }
 
     /**
@@ -410,12 +451,8 @@ final class ShadowPackaging {
                         publication.getArtifacts().clear();
 
                         // Shadow JAR를 메인 아티팩트로 사용 (Lazy Configuration 사용)
-                        try {
-                            publication.artifact(project.getTasks().named("shadowJar"));
-                        } catch (Exception e) {
-                            warn(project, "⚠️ [Shadow] shadowJar 태스크를 찾을 수 없습니다.",
-                                    "⚠️ [Shadow] shadowJar task not found.");
-                        }
+                        // 태스크가 없으면 여기서 실패한다 (경고만 하면 JAR 없이 배포됨)
+                        publication.artifact(project.getTasks().named("shadowJar"));
 
                         // Sources JAR 처리 (Lazy Configuration 사용)
                         try {

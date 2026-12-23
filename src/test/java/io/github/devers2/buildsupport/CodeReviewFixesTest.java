@@ -170,6 +170,20 @@ class CodeReviewFixesTest {
     }
 
     @Test
+    @DisplayName("기능의 의존성을 추가할 수 없으면(configuration 오타 등) 빠뜨린 채 계속하지 않고 실패한다")
+    void anUnknownConfigurationOfAFeatureFails() throws Exception {
+        Path project = dir.resolve("demo");
+        write(project.resolve("settings.gradle"), "rootProject.name = 'demo'");
+        write(project.resolve("build.gradle"), projects.script("", """
+                ext.activeFeatures = ['A']
+                ext.dynamicSourceInfoMap = [A: [dependencies: [
+                  [configuration: 'implementatoin', group: 'test', name: 'impl', version: '1.0']]]]
+                """));
+        String output = gradle(project, "help").buildAndFail().getOutput();
+        assertTrue(output.contains("[implementatoin]: test:impl:1.0"), output);
+    }
+
+    @Test
     @DisplayName("activeFeatures 가 List 여도 아티팩트 접미사에 반영된다")
     void suffixAcceptsAnyCollection() {
         Project project = project();

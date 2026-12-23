@@ -42,6 +42,8 @@ final class TestProjects {
 
     static final String UTILS = "io.github.devers2.buildsupport.S2BuildUtils";
 
+    static final String RUNNABLE_SERVICE = "META-INF/services/java.lang.Runnable";
+
     private final Path dir;
     /** 임시 Maven 저장소 */
     final Path repo;
@@ -53,11 +55,16 @@ final class TestProjects {
 
     /** 버전 문자열 상수를 가진 클래스 하나를 담은 {@code test:<name>:<version>} 을 임시 저장소에 만든다 */
     void library(String name, String version, String className) throws IOException {
+        library(name, version, className, false);
+    }
+
+    /** {@code provider} 면 클래스가 Runnable 서비스의 구현이고, JAR 에 {@code META-INF/services/java.lang.Runnable} 이 들어간다 */
+    void library(String name, String version, String className, boolean provider) throws IOException {
         int dot = className.lastIndexOf('.');
         Path work = Files.createTempDirectory(dir, "lib");
         Path source = write(work.resolve(className.substring(dot + 1) + ".java"),
                 "package " + className.substring(0, dot) + "; public class " + className.substring(dot + 1)
-                        + " { public static String V = \"version " + version + "\"; }");
+                        + (provider ? " implements Runnable { public void run() {}" : " {") + " public static String V = \"version " + version + "\"; }");
         Path classes = Files.createDirectories(work.resolve("classes"));
         assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", classes.toString(),
                 source.toString()));
@@ -66,6 +73,10 @@ final class TestProjects {
         try (var jar = new JarOutputStream(Files.newOutputStream(module.resolve(name + "-" + version + ".jar")))) {
             jar.putNextEntry(new JarEntry(entry));
             jar.write(Files.readAllBytes(classes.resolve(entry)));
+            if (provider) {
+                jar.putNextEntry(new JarEntry(RUNNABLE_SERVICE));
+                jar.write(("# " + name + "\n" + className).getBytes(StandardCharsets.UTF_8)); // 마지막 줄바꿈 없음
+            }
         }
         write(module.resolve(name + "-" + version + ".pom"), """
                 <project><modelVersion>4.0.0</modelVersion>

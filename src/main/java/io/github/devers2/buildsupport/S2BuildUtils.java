@@ -440,8 +440,11 @@ public class S2BuildUtils {
                 info(project, "   ➕ 의존성 추가 [" + config + "]: " + notation,
                         "   ➕ Adding dependency [" + config + "]: " + notation);
             } catch (Exception e) {
-                warn(project, "   ⚠️ 의존성 추가 실패: " + notation + " -> " + e.getMessage(),
-                        "   ⚠️ Failed to add dependency: " + notation + " -> " + e.getMessage());
+                // 경고만 하고 계속하면 이 의존성이 빠진 채로 배포된다
+                throw new org.gradle.api.GradleException(isKorean()
+                        ? "❌ [동적 기능] 의존성을 추가할 수 없습니다 [" + config + "]: " + notation + " -> " + e.getMessage()
+                        : "❌ [Dynamic Features] Failed to add dependency [" + config + "]: " + notation + " -> "
+                                + e.getMessage(), e);
             }
         }));
     }

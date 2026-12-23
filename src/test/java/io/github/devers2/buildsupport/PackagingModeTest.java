@@ -153,6 +153,52 @@ class PackagingModeTest {
         assertTrue(text(jar, "a/lib/Lib.class").contains("version 2.0"));
     }
 
+    // ---- 서비스 파일
+
+    @Test
+    @DisplayName("Fat JAR 는 프로젝트와 의존성의 서비스 파일을 병합하고, 배포 JAR 에는 프로젝트 것만 들어간다")
+    void serviceFilesAreMerged() throws Exception {
+        projects.library("one", "1.0", "a.one.One", true);
+        projects.library("two", "1.0", "a.two.Two", true);
+        Path project = dir.resolve("demo");
+        write(project.resolve("settings.gradle"), "rootProject.name = 'demo'");
+        write(project.resolve("src/main/java/demo/Own.java"),
+                "package demo; public class Own implements Runnable { public void run() {} }");
+        write(project.resolve("src/main/resources/" + RUNNABLE_SERVICE), "demo.Own\n");
+        write(project.resolve("src/main/resources/META-INF/services/demo.Other"), "demo.Own\n");
+        write(project.resolve("build.gradle"), projects.script("id 'maven-publish'",
+                "dependencies { implementation 'test:one:1.0', 'test:two:1.0' }\n" + publishTo(dir.resolve("out"))));
+        Path jar = project.resolve("build/libs/demo-1.0.jar");
+
+        run(project, "jar", "--configuration-cache");
+        assertEquals(List.of("demo.Own", "a.one.One", "a.two.Two"), text(jar, RUNNABLE_SERVICE).lines().toList());
+        assertEquals("demo.Own", text(jar, "META-INF/services/demo.Other").trim());
+        assertEquals(1, entries(jar).stream().filter(RUNNABLE_SERVICE::equals).count());
+
+        run(project, "publishMavenJavaPublicationToOutRepository");
+        assertEquals("demo.Own", text(dir.resolve("out/demo/demo/1.0/demo-1.0.jar"), RUNNABLE_SERVICE).trim());
+    }
+
+    @Test
+    @DisplayName("로컬 프로젝트의 Fat JAR 에 적힌 옛 버전의 구현은 해석된 버전에 없으면 서비스 파일에서 뺀다")
+    void providersOfTheOldVersionAreDropped() throws Exception {
+        projects.library("lib", "1.0", "a.lib.Old", true);
+        projects.library("lib", "2.0", "a.lib.New", true);
+        Path root = dir.resolve("multi");
+        write(root.resolve("settings.gradle"), "rootProject.name = 'multi'\ninclude 'fat', 'app'");
+        write(root.resolve("fat/build.gradle"), projects.script("", "dependencies { implementation 'test:lib:1.0' }"));
+        write(root.resolve("fat/src/main/java/fat/F.java"),
+                "package fat; public class F implements Runnable { public void run() {} }");
+        write(root.resolve("fat/src/main/resources/" + RUNNABLE_SERVICE), "fat.F\n");
+        write(root.resolve("app/build.gradle"), projects.script("",
+                "dependencies { implementation project(':fat'); implementation 'test:lib:2.0' }"));
+
+        run(root, ":app:assemble");
+
+        assertEquals(List.of("a.lib.New", "fat.F"), text(root.resolve("app/build/libs/app-1.0.jar"), RUNNABLE_SERVICE)
+                .lines().filter(line -> !line.startsWith("#")).sorted().toList());
+    }
+
     // ---- 소스 JAR
 
     private Path librarySetup(String extra) throws Exception {

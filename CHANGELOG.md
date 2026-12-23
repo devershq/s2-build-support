@@ -12,6 +12,7 @@
 - A publish stops before uploading when the sources JAR does not fit the real target: Central without a sources JAR, or an abbreviated or
   wrapper task about to send sources to a GitHub Packages repository not known to be private.
 - In Shadow mode a failure to resolve or scan dependencies now fails the build. It used to log a warning and make a JAR without relocation.
+- A dynamic feature dependency that cannot be added (such as a misspelled configuration) fails the build. It used to log a warning and go on without it.
 
 ### Fixed
 
@@ -24,6 +25,9 @@
 - **Shadow mode**: dependencies of local projects were in neither the published JAR nor the POM; `check` and `testArtifact` verified an
   `-all.jar` without relocation; the project's own classes were relocated when a dependency shared their first two package segments
   (`com.acme`); a text `enableSourceJar` threw `ClassCastException`.
+- **`META-INF/services`**: when several files declared the same service, the Fat JAR and the Shadow JAR kept only the first and lost the providers of the
+  other libraries. The files are now merged, and in Shadow mode they name the relocated classes (the original names stayed, so `ServiceLoader` failed).
+- A Shadow build, too, now takes the version the app resolved instead of the older copy inside a local project's Fat JAR.
 - The Central Portal upload waited forever for a server that does not respond. It is now limited to 10 minutes.
 - **Shadow publishing POM**: `api platform(...)` was written as an ordinary dependency and BOM-managed dependencies had no version. They now go to
   `dependencyManagement` and get the resolved version; a local project is written with the artifactId it publishes.

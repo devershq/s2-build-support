@@ -12,6 +12,7 @@
 - 소스 JAR 가 실제 배포 대상과 맞지 않으면 올리기 전에 멈춥니다: Central 로 올리는데 소스 JAR 가 없을 때, 또는 축약 이름·래퍼 태스크로
   비공개로 확인되지 않은 GitHub Packages 에 소스 JAR 를 올리려 할 때.
 - Shadow 모드에서 의존성 해석·JAR 스캔이 실패하면 경고만 남기고 재배치가 빠진 JAR 를 만들던 것을 빌드 실패로 바꿨습니다.
+- 동적 기능의 의존성을 추가할 수 없으면(configuration 이름 오타 등) 빌드가 실패합니다. 이전에는 경고만 남기고 그 의존성 없이 계속했습니다.
 
 ### 수정
 
@@ -24,6 +25,9 @@
 - **Shadow 모드**: 로컬 프로젝트의 의존성이 배포 JAR 와 POM 어디에도 없던 문제, `check`·`testArtifact` 가 재배치되지 않은 `-all.jar` 를 검증하던
   문제, 의존성과 앞 두 단계 패키지가 같으면(`com.acme`) 프로젝트 자신의 클래스까지 재배치하던 문제, `enableSourceJar` 가 문자열이면
   `ClassCastException` 이 나던 문제를 고쳤습니다.
+- **`META-INF/services`**: Fat JAR 와 Shadow JAR 에 같은 서비스 파일이 여럿이면 첫 파일만 남아 다른 라이브러리의 구현이 빠졌습니다. 이제 병합하고,
+  Shadow 에서는 재배치한 클래스 이름으로 바꿉니다(이전에는 원래 이름이 남아 `ServiceLoader` 가 찾지 못함).
+- Shadow 빌드에서도 로컬 프로젝트의 Fat JAR 에 든 옛 버전 대신 앱이 해석한 버전이 들어갑니다.
 - Central Portal 업로드가 응답 없는 서버를 끝없이 기다렸습니다. 이제 10분으로 제한합니다.
 - **Shadow 배포 POM**: `api platform(...)` 이 일반 의존성으로, BOM 이 버전을 정하는 의존성이 버전 없이 들어갔습니다. 이제 `dependencyManagement` 와
   해석된 버전으로 쓰고, 로컬 프로젝트는 그 프로젝트가 배포하는 artifactId 로 씁니다.
