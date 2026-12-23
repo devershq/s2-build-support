@@ -155,7 +155,7 @@ class OneZeroFixesTest {
         write(dir.resolve("build/publications/mavenJava/pom-default.xml.asc"), "sig");
 
         File bundleDir = Files.createDirectories(dir.resolve("bundle")).toFile();
-        List<File> files = S2BuildUtils.centralBundleFiles(pub, dir.resolve("build").toFile(), bundleDir);
+        List<File> files = CentralPortalPublisher.centralBundleFiles(pub, dir.resolve("build").toFile(), bundleDir);
         Set<String> names = files.stream().map(File::getName).collect(Collectors.toSet());
 
         assertEquals(Set.of(
@@ -178,7 +178,7 @@ class OneZeroFixesTest {
 
         File bundleDir = Files.createDirectories(dir.resolve("bundle")).toFile();
         IOException e = assertThrows(IOException.class,
-                () -> S2BuildUtils.centralBundleFiles(pub, dir.resolve("build").toFile(), bundleDir));
+                () -> CentralPortalPublisher.centralBundleFiles(pub, dir.resolve("build").toFile(), bundleDir));
         assertTrue(e.getMessage().contains("demo-1.0.0.jar.asc"), e.getMessage());
     }
 

@@ -27,11 +27,11 @@ class DependencyNoticesTest {
         for (var name : new String[] { "LICENSE", "LICENSE.txt", "NOTICE", "README.md", "README.ko.md",
                 "licenses/NOTICE", "licenses/LICENSE-APACHE-2.0", "META-INF/LICENSE.txt", "META-INF/NOTICE.txt",
                 "META-INF/LICENSE.JZlib.txt" }) {
-            assertTrue(S2BuildUtils.isDependencyNotice(name), name);
+            assertTrue(FatJarPackaging.isDependencyNotice(name), name);
         }
         for (var name : new String[] { "com/example/LICENSE.class", "META-INF/MANIFEST.MF", "licenses/",
                 "META-INF/versions/11/LICENSE", "docs/README.md", "LICENSES_OF_OTHERS/x" }) {
-            assertFalse(S2BuildUtils.isDependencyNotice(name), name);
+            assertFalse(FatJarPackaging.isDependencyNotice(name), name);
         }
     }
 
@@ -46,7 +46,7 @@ class DependencyNoticesTest {
             }
         }
         var target = dir.resolve("out/dep");
-        S2BuildUtils.copyDependencyNotices(jar.toFile(), target);
+        FatJarPackaging.copyDependencyNotices(jar.toFile(), target);
         assertEquals("licenses/NOTICE", Files.readString(target.resolve("licenses/NOTICE")));
         assertEquals("META-INF/LICENSE.txt", Files.readString(target.resolve("META-INF/LICENSE.txt")));
         assertFalse(Files.exists(target.resolve("com/x/A.class")));

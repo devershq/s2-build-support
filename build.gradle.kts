@@ -231,7 +231,7 @@ publishing {
  *
  * ⚠️ [Intentional duplication / 의도된 중복]
  * This is a Kotlin-DSL twin of `S2BuildUtils.configureCentralPortalPublishing()`
- * (src/main/java/io/github/devers2/buildsupport/S2BuildUtils.java). Every other S2 project
+ * (src/main/java/io/github/devers2/buildsupport/CentralPortalPublisher.java). Every other S2 project
  * reuses that Java method via `S2BuildUtils.configureProject(project)`, but this project
  * (s2-build-support) cannot apply its own plugin to itself while it is still being built
  * (the compiled classes don't exist yet on the build script classpath) — a bootstrapping
@@ -279,7 +279,7 @@ afterEvaluate {
             // A publish that uploads nothing must fail, not look successful | 아무것도 올리지 않은 배포는 성공으로 보이지 않게 실패
             fun fail(ko: String, en: String): Nothing = throw GradleException(if (isKo) ko else en)
 
-            // 1)~2) S2BuildUtils.centralBundleFiles()와 동일: Publication 에 등록된 아티팩트와 POM 만 각 서명과 함께 담는다.
+            // 1)~2) CentralPortalPublisher.centralBundleFiles()와 동일: Publication 에 등록된 아티팩트와 POM 만 각 서명과 함께 담는다.
             // (libs 폴더를 이름으로 훑으면 빠진 아티팩트를 알아채지 못하고, 상관없는 파일이 섞일 수 있음)
             val baseName = "$pubArtifactId-$pubVersion"
             val filesToBundle = mutableListOf<File>()

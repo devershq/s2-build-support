@@ -150,7 +150,7 @@ class ReviewFixesTest {
         project.getPluginManager().apply("java");
         project.getExtensions().getExtraProperties().set("artifactTestClassNames", List.of("a.Smoke", "b.Smoke", "c.Other"));
         org.gradle.api.Task shadow = project.getTasks().create("fakeShadowJar");
-        java.lang.reflect.Method register = S2BuildUtils.class.getDeclaredMethod("registerTestArtifactTask", Project.class,
+        java.lang.reflect.Method register = ShadowPackaging.class.getDeclaredMethod("registerTestArtifactTask", Project.class,
                 org.gradle.api.Task.class);
         register.setAccessible(true);
         register.invoke(null, project, shadow);

@@ -209,7 +209,7 @@ class S2BuildUtilsTest {
             Files.writeString(readme, "s2-core Version: 2.0.0 (2026-10-02)\n", StandardCharsets.UTF_8);
             var included = includedProject(tempDir);
 
-            assertTrue(S2BuildUtils.skipInIncludedBuild(included, "README.md"));
+            assertTrue(DocumentationSync.skipInIncludedBuild(included, "README.md"));
             S2BuildUtils.updateVersionInFile(included, "README.md", "s2-core Version: {{=version}}", "1.0.0");
             S2BuildUtils.updateReadmeWithVersionAndDependencies(included, readme.toFile());
             assertEquals("s2-core Version: 2.0.0 (2026-10-02)\n", Files.readString(readme, StandardCharsets.UTF_8));
@@ -218,7 +218,7 @@ class S2BuildUtilsTest {
         @org.junit.jupiter.api.Test
         @DisplayName("단독 빌드에서는 그대로 동기화한다")
         void aStandaloneBuildStillSyncs() {
-            assertFalse(S2BuildUtils.skipInIncludedBuild(project, "README.md"));
+            assertFalse(DocumentationSync.skipInIncludedBuild(project, "README.md"));
         }
     }
 }
