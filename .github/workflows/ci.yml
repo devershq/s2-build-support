@@ -37,7 +37,12 @@ jobs:
         run: |
           set -o pipefail
           # Keep the full output in build.log; the log view shows the last 150 lines | 전체 출력은 build.log 에 두고 로그 화면에는 마지막 150줄만 표시
-          ./gradlew build --stacktrace 2>&1 | tee build.log | tail -150
+          # 시험도 이 작업의 JDK 에서 실행한다 — 이 설정이 없으면 세 작업 모두 툴체인 JDK 17 로 시험한다
+          ./gradlew build --stacktrace -Ps2.testJavaVersion=${{ matrix.java }} 2>&1 | tee build.log | tail -150
+      # 시험이 실제로 그 JDK 에서 돌았는지 확인한다 (build.gradle.kts 의 s2.testJavaVersion 이 남기는 줄)
+      - name: Verify the test JDK
+        run: |
+          grep -F "[s2.testJavaVersion] Test JDK: ${{ matrix.java }}" build.log
       - name: Show the build failure
         if: failure()
         shell: bash

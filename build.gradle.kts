@@ -117,6 +117,12 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // -Ps2.testJavaVersion=25 이면 컴파일(툴체인 JDK 17)은 그대로 두고 시험만(TestKit 이 띄우는 Gradle 포함) 그 JDK 에서 실행한다
+    providers.gradleProperty("s2.testJavaVersion").orNull?.let { testJavaVersion ->
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(testJavaVersion) }
+        // CI 가 이 줄로 시험 JDK 를 확인한다
+        doFirst { logger.lifecycle("[s2.testJavaVersion] Test JDK: ${javaLauncher.get().metadata.languageVersion}") }
+    }
 }
 
 /*
