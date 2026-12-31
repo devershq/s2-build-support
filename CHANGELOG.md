@@ -2,7 +2,7 @@
 
 **English** | [한국어](./CHANGELOG.ko.md)
 
-## [1.0.2] - Unreleased (date set on the Maven Central release)
+## [1.0.2] - 2026-12-31
 
 ### Changed
 
