@@ -1915,9 +1915,18 @@ public class S2BuildUtils {
     /**
      * Declares and configures the "CentralPortal" Maven repository for publishing.
      * <p>
+     * A version ending in {@code -SNAPSHOT} goes to the snapshot repository of the Central Portal, where the same version can
+     * be published again and needs no signature; snapshots must be enabled for the namespace in the portal and are deleted
+     * there after 90 days. Any other version is uploaded as a release.
+     * </p>
+     * <p>
      * <b>[한국어 설명]</b>
      * </p>
      * Maven Central(Central Portal) 배포용 리포지토리를 선언하고 인증 정보를 설정합니다.
+     * <p>
+     * 버전이 {@code -SNAPSHOT} 으로 끝나면 Central Portal 의 스냅샷 저장소로 올립니다. 같은 번호로 다시 올릴 수 있고 서명이 필요 없습니다. 포털에서
+     * 네임스페이스마다 스냅샷을 켜야 하며, 90일이 지나면 포털이 지웁니다. 그 밖의 버전은 정식 버전으로 올립니다.
+     * </p>
      * <p>
      * {@code centralUsername}/{@code centralPassword} 프로젝트 프로퍼티(gradle.properties, {@code -P} 옵션 등)에서
      * 인증 정보를 읽어옵니다. 실제 Zip 번들 업로드 로직은 {@link #configureCentralPortalPublishing(Project)}가
@@ -1968,13 +1977,12 @@ public class S2BuildUtils {
                 maven.setName("CentralPortal");
                 // Central Portal Zip Bundle Upload API (v1)
                 // publishingType → AUTOMATIC : 자동 배포, USER_MANAGED : 사용자 관리 배포 (수동 승인/배포 필요 시)
-                maven.setUrl(
-                        URI.create("https://central.sonatype.com/api/v1/publisher/upload?publishingType=USER_MANAGED"));
+                maven.setUrl(project.provider(() -> URI.create(PublishRules.isSnapshot(project.getVersion())
+                        ? "https://central.sonatype.com/repository/maven-snapshots/"
+                        : "https://central.sonatype.com/api/v1/publisher/upload?publishingType=USER_MANAGED")));
                 maven.credentials(credentials -> {
-                    Object username = project.findProperty("centralUsername");
-                    Object password = project.findProperty("centralPassword");
-                    credentials.setUsername(username != null ? username.toString() : null);
-                    credentials.setPassword(password != null ? password.toString() : null);
+                    credentials.setUsername(centralCredential(project, "centralUsername"));
+                    credentials.setPassword(centralCredential(project, "centralPassword"));
                 });
             });
         });
@@ -1985,6 +1993,12 @@ public class S2BuildUtils {
         // Central Portal은 서명 없는 아티팩트를 거부하므로, 여기서 서명 설정까지 자동으로 마친다.
         configurePublishSigning(project);
         SourcesJarPolicy.reconsiderSourcesJar(project);
+    }
+
+    /** 공백·따옴표를 뺀 인증 값 (사용자 실수 방지 — Zip 번들 업로드와 같음), 없으면 null */
+    private static String centralCredential(Project project, String name) {
+        Object value = project.findProperty(name);
+        return value == null ? null : value.toString().trim().replace("\"", "").replace("'", "");
     }
 
     /**
@@ -2089,7 +2103,9 @@ public class S2BuildUtils {
             // publishToMavenLocal 은 내 PC 에만 쓰므로, GitHub Packages(devershq/packages 등)는 서명을 요구하지 않으므로 필수가 아님 —
             // 서명 키가 없으면 서명 없이 올라가고, 있으면 서명도 함께 올라간다
             // | Required only for Maven Central; not for publishToMavenLocal or GitHub Packages (signed only if a key is configured)
-            signing.setRequired((java.util.concurrent.Callable<Boolean>) () -> project.getGradle().getTaskGraph()
+            // Central 의 스냅샷 저장소도 서명을 요구하지 않는다
+            signing.setRequired((java.util.concurrent.Callable<Boolean>) () -> !PublishRules.isSnapshot(project.getVersion())
+                    && project.getGradle().getTaskGraph()
                     .getAllTasks().stream()
                     .anyMatch(t -> t instanceof org.gradle.api.publish.maven.tasks.PublishToMavenRepository publish
                             && publish.getRepository() != null
@@ -2127,7 +2143,10 @@ public class S2BuildUtils {
                 project.getExtensions().getExtraProperties().set(SourcesJarPolicy.SOURCE_JAR_PENDING_KEY, true);
             }
         });
-        project.getGradle().getTaskGraph().whenReady(graph -> SourcesJarPolicy.checkSourcesJarDecision(project, graph));
+        project.getGradle().getTaskGraph().whenReady(graph -> {
+            SourcesJarPolicy.checkSourcesJarDecision(project, graph);
+            PublishRules.check(project, graph);
+        });
     }
 
     /**
@@ -2606,7 +2625,8 @@ public class S2BuildUtils {
     }
 
     /**
-     * Detects Central Portal publishing task and replaces it with Zip bundle upload.
+     * Detects Central Portal publishing task and replaces it with Zip bundle upload. A {@code -SNAPSHOT} version keeps the
+     * ordinary Maven upload, which is what the snapshot repository takes.
      * <p>
      * <b>[한국어 설명]</b>
      * </p>
@@ -2614,6 +2634,7 @@ public class S2BuildUtils {
      * <p>
      * Maven Central Portal의 새로운 API는 Zip 번들 업로드를 필수로 요구합니다.
      * 모든 아티팩트와 서명을 포함한 Zip 번들을 생성하여 업로드합니다.
+     * {@code -SNAPSHOT} 버전은 스냅샷 저장소가 받는 일반 Maven 업로드를 그대로 씁니다.
      * </p>
      *
      * @param project The Gradle project instance | Gradle 프로젝트 객체

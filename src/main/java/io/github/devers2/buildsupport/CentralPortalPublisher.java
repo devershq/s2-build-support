@@ -114,6 +114,23 @@ final class CentralPortalPublisher {
         return files;
     }
 
+    /** 스냅샷 저장소는 보통의 Maven 저장소라 Gradle 이 그대로 올린다 (번들·서명·승인 없음) */
+    private static void configureSnapshotUpload(Project project, org.gradle.api.publish.maven.tasks.PublishToMavenRepository task) {
+        task.doFirst(t -> {
+            var credentials = task.getRepository().getCredentials();
+            if (credentials.getUsername() == null || credentials.getUsername().isBlank()
+                    || credentials.getPassword() == null || credentials.getPassword().isBlank()) {
+                throw new org.gradle.api.GradleException(isKorean()
+                        ? "❌ [중앙 포털] 인증 정보(centralUsername, centralPassword)가 없어 스냅샷을 올리지 못했습니다."
+                        : "❌ [Central Portal] No credentials (centralUsername, centralPassword); the snapshot was not uploaded.");
+            }
+            info(project, "📤 [중앙 포털] 스냅샷을 올립니다: " + task.getPublication().getArtifactId() + " " + task.getPublication().getVersion()
+                    + " (401·403 으로 거절되면 사용자 토큰과, 포털의 네임스페이스 메뉴에서 'Enable SNAPSHOTs' 를 켰는지 확인하세요)",
+                    "📤 [Central Portal] Uploading the snapshot " + task.getPublication().getArtifactId() + " " + task.getPublication().getVersion()
+                            + " (if refused with 401 or 403, check the user token and that 'Enable SNAPSHOTs' is on for the namespace in the portal)");
+        });
+    }
+
     /** {@link S2BuildUtils#configureCentralPortalPublishing(Project)} 구현 */
     static void configureCentralPortalPublishing(Project project) {
         project.afterEvaluate(p -> {
@@ -121,6 +138,11 @@ final class CentralPortalPublisher {
                     .configureEach(task -> {
                         // CentralPortal 리포지토리로 배포하는 태스크인지 확인
                         if (task.getRepository() != null && "CentralPortal".equals(task.getRepository().getName())) {
+                            if (PublishRules.isSnapshot(p.getVersion())) {
+                                configureSnapshotUpload(project, task);
+                                return;
+                            }
+
                             // 1. Repository URL (build.gradle 설정 값 사용)
                             final String centralUploadUrl = task.getRepository().getUrl().toString();
 

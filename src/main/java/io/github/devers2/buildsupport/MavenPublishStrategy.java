@@ -263,6 +263,9 @@ public class MavenPublishStrategy {
         String groupPath = pub.getGroupId().replace('.', '/');
         String artifactId = pub.getArtifactId();
         String version = pub.getVersion();
+        if (PublishRules.isSnapshot(version)) {
+            return true; // 스냅샷은 같은 번호로 다시 올리는 것이 목적이다
+        }
 
         // 실제로 올릴 리포지토리를 확인한다 (루트의 REPO_BASE_URL 은 프로젝트마다 리포지토리가 다르면 마지막 것만 남는다)
         java.net.URI repositoryUrl = pubTask.getRepository().getUrl();

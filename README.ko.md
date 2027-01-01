@@ -60,6 +60,8 @@ plugins {
 - `S2BuildUtils.configureLibraryPublishing(project, name, description, repoUrl)` — 가장 흔한 경우를 위한 원콜(one-call) 설정: 아티팩트 ID 접미사, 툴체인/호환성, Javadoc/Sources JAR, 표준 POM(Apache 2.0 라이선스/개발자/SCM)이 채워진 `"mavenJava"` Publication, Central Portal 리포지토리(서명 포함)까지 한 번에 처리합니다
 - `S2BuildUtils.applyStandardPom(publication, name, description, repoUrl)` — 어떤 `MavenPublication`에든 라이선스/개발자/SCM 상용구를 채워줍니다 (`configureLibraryPublishing`이 내부적으로 사용하며, 자체 Publication 체계를 쓰는 프로젝트 — 예: `java-gradle-plugin`의 `pluginMaven`/marker Publication — 에서는 직접 호출하면 됩니다)
 - `S2BuildUtils.configureCentralPortalRepository(project)` / `configureGitHubPackagesRepository(project, owner, repo)` — 위 원콜 메서드보다 세밀한 제어가 필요할 때, 리포지토리 등록만 개별적으로 수행합니다
+- 스냅샷: 버전이 `-SNAPSHOT` 으로 끝나면 위 리포지토리가 Central Portal 의 스냅샷 저장소를 가리킵니다. 같은 버전을 다시 올릴 수 있고 서명과 포털 승인이 필요 없습니다. 먼저 포털에서 네임스페이스의 "Enable SNAPSHOTs" 를 켜야 하며, 스냅샷은 90일 뒤 지워집니다. README 에는 스냅샷 버전을 적지 않습니다
+- extra 프로퍼티 `snapshotBranch`·`releaseBranch` (선택, 예: `"develop"`·`"main"`) — 원격 저장소에 스냅샷은 앞의 브랜치에서만, 정식 버전은 뒤의 브랜치에서 커밋하지 않은 변경이 없을 때만 올립니다. 정식 버전이 스냅샷에 의존하면 이 설정과 상관없이 올리지 않습니다
 - `S2BuildUtils.configureProject(project)` — 동적 기능/패키징 엔진(의존성 주입, 소스 토글, Shadow JAR, README 동기화)입니다. 배포 방식과 무관한 별개의 관심사이므로, 어떤 배포 방식을 쓰든 별도로 호출해야 합니다
 - `S2BuildUtils.updateReadmeWithVersionAndDependencies(project, patterns)` — 프로젝트 버전을 README 문서 및 코드 블록 내 의존성 버전에 자동으로 동기화합니다
 

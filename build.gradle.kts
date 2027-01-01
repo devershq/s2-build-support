@@ -63,6 +63,13 @@ version = project.property("version").toString()
  */
 fun RepositoryHandler.s2DependencyRepositories() {
     mavenCentral()
+    // 스냅샷(-SNAPSHOT)은 Central 의 따로 있는 저장소에서 받는다 (토큰 없음, 90일 뒤 지워짐)
+    maven("https://central.sonatype.com/repository/maven-snapshots/") {
+        mavenContent {
+            snapshotsOnly()
+            includeGroupByRegex("io\\.github\\.devers2(\\..+)?")
+        }
+    }
     maven("https://maven.pkg.github.com/devershq/packages") {
         name = "s2Packages"
         credentials {
@@ -95,11 +102,18 @@ java {
     withJavadocJar()
 }
 
+/** 같은 번호로 다시 올릴 수 있는 개발 중 버전인지 — PublishRules.isSnapshot 과 같다 */
+val isSnapshot = version.toString().endsWith("-SNAPSHOT")
+
+/** 공백·따옴표를 뺀 인증 값 (사용자 실수 방지) — S2BuildUtils.centralCredential 과 같다 */
+fun centralCredential(name: String) = findProperty(name)?.toString()?.trim()?.replace("\"", "")?.replace("'", "")
+
 // GPG 서명 설정 (Maven Central 필수)
 // Central 로 올릴 때만 필수 — GitHub Packages 는 서명 키 없이도 올린다(키가 있으면 함께 서명). S2BuildUtils.configurePublishSigning 과 같다
+// 스냅샷은 Central 의 스냅샷 저장소도 서명을 요구하지 않는다
 signing {
     setRequired({
-        gradle.taskGraph.allTasks.any { it is PublishToMavenRepository && it.repository?.name == "CentralPortal" }
+        !isSnapshot && gradle.taskGraph.allTasks.any { it is PublishToMavenRepository && it.repository?.name == "CentralPortal" }
     })
     sign(publishing.publications)
 }
@@ -145,6 +159,7 @@ tasks.jar {
  *   ./gradlew publishToGitHubPackages    GitHub Packages(devershq/packages, 비공개 — 지울 수 있음). 인증: gpr.user / gpr.key(write:packages)
  *   ./gradlew publishToMavenCentral      Maven Central (Central Portal 업로드 후 포털에서 수동 배포 승인)
  *   ./gradlew publish -PpublishAll=true  두 곳 모두 (정말 필요할 때만)
+ * 스냅샷(-SNAPSHOT)은 develop 에서만, 정식 번호는 main 에서만 올라간다. 스냅샷은 같은 번호를 덮어쓰며, Central 에도 포털 승인 없이 바로 올라간다.
  * GitHub Packages 에서 받으려면 쓰는 쪽 pluginManagement.repositories 에 https://maven.pkg.github.com/devershq/packages(인증)를 더한다.
  *
  * [사용 방법]
@@ -220,10 +235,13 @@ publishing {
             name = "CentralPortal"
             // Central Portal Zip Bundle Upload API (v1)
             // publishingType → AUTOMATIC : 자동 배포, USER_MANAGED : 사용자 관리 배포 (수동 승인/배포 필요 시)
-            url = uri("https://central.sonatype.com/api/v1/publisher/upload?publishingType=USER_MANAGED")
+            url = uri(
+                if (isSnapshot) "https://central.sonatype.com/repository/maven-snapshots/"
+                else "https://central.sonatype.com/api/v1/publisher/upload?publishingType=USER_MANAGED"
+            )
             credentials {
-                username = project.findProperty("centralUsername")?.toString()
-                password = project.findProperty("centralPassword")?.toString()
+                username = centralCredential("centralUsername")
+                password = centralCredential("centralPassword")
             }
         }
     }
@@ -249,6 +267,19 @@ afterEvaluate {
     tasks.withType<PublishToMavenRepository>().configureEach {
         if (repository?.name != "CentralPortal") return@configureEach
 
+        // 스냅샷 저장소는 보통의 Maven 저장소라 Gradle 이 그대로 올린다 (번들·서명·승인 없음)
+        if (isSnapshot) {
+            doFirst {
+                if (centralCredential("centralUsername").isNullOrBlank() || centralCredential("centralPassword").isNullOrBlank()) {
+                    throw GradleException(
+                        "인증 정보(centralUsername, centralPassword)가 없어 스냅샷을 올리지 못했습니다 | " +
+                            "No credentials (centralUsername, centralPassword); the snapshot was not uploaded"
+                    )
+                }
+            }
+            return@configureEach
+        }
+
         // 1. Clear default actions to prevent individual file PUTs (404 error)
         actions.clear()
 
@@ -259,9 +290,8 @@ afterEvaluate {
         // 실행 시점이 아닌 구성 시점에 값을 확보한다. (Kotlin DSL에서의 지연 평가 회피)
         val centralUploadUrl = repository!!.url.toString()
         val buildDirFile = project.layout.buildDirectory.asFile.get()
-        // 공백·따옴표 제거 (사용자 실수 방지) — S2BuildUtils.configureCentralPortalPublishing() 과 동일
-        val centralUser = project.findProperty("centralUsername")?.toString()?.trim()?.replace("\"", "")?.replace("'", "")
-        val centralPass = project.findProperty("centralPassword")?.toString()?.trim()?.replace("\"", "")?.replace("'", "")
+        val centralUser = centralCredential("centralUsername")
+        val centralPass = centralCredential("centralPassword")
 
         doLast {
             val isKo = Locale.getDefault().language == "ko"
@@ -423,6 +453,11 @@ tasks.register("publishToMavenCentral") {
     dependsOn(centralTask)
 }
 
+fun git(vararg arguments: String): String = providers.exec {
+    workingDir(projectDir)
+    commandLine("git", *arguments)
+}.standardOutput.asText.get().trim()
+
 // A bare `publish` would go to both places at once | 그냥 publish 는 두 곳에 동시에 배포되므로 막는다
 gradle.taskGraph.whenReady {
     val repos = allTasks.filterIsInstance<PublishToMavenRepository>().mapNotNull { it.repository?.name }.toSet()
@@ -432,5 +467,17 @@ gradle.taskGraph.whenReady {
                 "(두 곳 모두: ./gradlew publish -PpublishAll=true) | Choose a target: publishToGitHubPackages or " +
                 "publishToMavenCentral (both: publish -PpublishAll=true)"
         )
+    }
+    // 스냅샷은 develop 에서만, 정식 번호는 커밋을 마친 main 에서만 올린다 — 다른 s2-* 는 PublishRules 가 같은 확인을 한다
+    if (repos.isNotEmpty()) {
+        val branch = if (isSnapshot) "develop" else "main"
+        val current = git("rev-parse", "--abbrev-ref", "HEAD")
+        if (current != branch) {
+            throw GradleException("$version 은(는) $branch 에서만 올립니다 (지금: $current) | $version is published only from $branch (current: $current)")
+        }
+        val changes = if (isSnapshot) "" else git("status", "--porcelain")
+        if (changes.isNotEmpty()) {
+            throw GradleException("커밋하지 않은 변경이 있어 $version 을(를) 올리지 않습니다 | $version is not published because of uncommitted changes:\n$changes")
+        }
     }
 }

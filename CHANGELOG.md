@@ -2,6 +2,20 @@
 
 **English** | [한국어](./CHANGELOG.ko.md)
 
+## [1.0.3] - Unreleased
+
+### Added
+
+- Maven Central snapshots: when the version ends in `-SNAPSHOT`, the `CentralPortal` repository uploads to the snapshot repository of the Central Portal. The same version can be published again and needs no signature.
+  Snapshots used to go through the release upload, which the portal refuses.
+- `ext.snapshotBranch` and `ext.releaseBranch` (optional): snapshots and releases are published to a remote repository only from the given branch. A release is not published with uncommitted changes either.
+
+### Changed
+
+- A release that depends on a `-SNAPSHOT` version stops before anything is uploaded to a remote repository.
+- On GitHub Packages a snapshot is uploaded again even if the same version is already there (releases are still skipped).
+- The README version sync leaves the existing number in place instead of writing a `-SNAPSHOT` version.
+
 ## [1.0.2] - 2026-12-31
 
 ### Changed

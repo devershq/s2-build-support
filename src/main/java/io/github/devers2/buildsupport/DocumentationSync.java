@@ -110,6 +110,9 @@ final class DocumentationSync {
             // 1-0. Gradle Version Catalog (gradle/libs.versions.toml)에서 외부 의존성 및 플러그인 버전 보강
             Map<String, String> pluginVersions = new HashMap<>();
             populateFromVersionCatalog(project, artifactVersions, pluginVersions);
+            // 스냅샷 번호는 적지 않는다 — 설치 안내에는 누구나 받을 수 있는 마지막 정식 번호가 남아야 한다
+            artifactVersions.values().removeIf(PublishRules::isSnapshot);
+            pluginVersions.values().removeIf(PublishRules::isSnapshot);
 
             // 1-1. 각 아티팩트의 Gradle, Maven 의존성 및 버전 줄 자동 치환
             for (Map.Entry<String, String> entry : artifactVersions.entrySet()) {
