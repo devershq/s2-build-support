@@ -2,7 +2,7 @@
 
 **English** | [한국어](./CHANGELOG.ko.md)
 
-## [1.0.3] - Unreleased
+## [1.1.0] - Unreleased
 
 ### Added
 
