@@ -18,6 +18,10 @@
 - The guide to optional dependencies at the end of a README is now a table of names and versions. It used to be `implementation` lines with a version, and pasting them
   could change the application's Spring version and keep it from starting (for example `spring-boot-autoconfigure:3.5.16` in a Spring Boot 3.3 or 4.0 application).
 
+### Fixed
+
+- Javadoc silently dropped the whole text of `@apiNote`, `@implSpec` and `@implNote`. They now appear under "API Note" and so on.
+
 ## [1.0.2] - 2026-12-31
 
 ### Changed

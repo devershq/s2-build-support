@@ -18,6 +18,10 @@
 - README 끝의 선택 의존성 안내를 이름·버전 표로 바꿨습니다. 이전에는 버전을 적은 `implementation` 줄이라, 그대로 붙여 넣으면 앱의 Spring 버전이 바뀌어
   기동하지 못할 수 있었습니다(예: Spring Boot 3.3·4.0 앱에 `spring-boot-autoconfigure:3.5.16`).
 
+### 수정
+
+- Javadoc 에서 `@apiNote`·`@implSpec`·`@implNote` 의 내용이 경고 없이 통째로 빠지던 문제. 이제 "API Note" 등의 제목으로 나옵니다.
+
 ## [1.0.2] - 2026-12-31
 
 ### 변경

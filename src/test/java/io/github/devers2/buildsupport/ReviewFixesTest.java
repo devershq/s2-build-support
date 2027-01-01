@@ -82,6 +82,36 @@ class ReviewFixesTest {
     }
 
     @Test
+    @DisplayName("Javadoc 에 @apiNote·@implSpec·@implNote 의 내용이 나온다(등록하지 않은 태그는 조용히 빠졌음)")
+    void javadocKeepsTheJdkStyleNotes() throws Exception {
+        TestProjects projects = new TestProjects(dir);
+        Path project = dir.resolve("demo");
+        TestProjects.write(project.resolve("settings.gradle"), "rootProject.name = 'demo'");
+        TestProjects.write(project.resolve("build.gradle"), projects.script("", ""));
+        TestProjects.write(project.resolve("src/main/java/demo/X.java"), """
+                package demo;
+                public class X {
+                    /**
+                     * Runs.
+                     *
+                     * @apiNote call after <pre>{@code init()}</pre>
+                     * @implSpec does nothing
+                     * @implNote may change
+                     */
+                    public void run() { }
+                }
+                """);
+
+        TestProjects.run(project, "javadoc");
+
+        String page = Files.readString(project.resolve("build/docs/javadoc/demo/X.html"));
+        for (String expected : List.of("API Note:", "init()", "Implementation Requirements:", "does nothing",
+                "Implementation Note:", "may change")) {
+            assertTrue(page.contains(expected), expected);
+        }
+    }
+
+    @Test
     @DisplayName("libs 배포는 jar 가 아닌 파일도 실제 확장자로 등록한다")
     void librariesKeepTheirExtension() throws Exception {
         Project project = ProjectBuilder.builder().withProjectDir(dir.toFile()).build();

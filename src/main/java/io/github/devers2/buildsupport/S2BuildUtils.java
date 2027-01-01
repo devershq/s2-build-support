@@ -1127,8 +1127,9 @@ public class S2BuildUtils {
             options.setWindowTitle(docTitle);
             options.setDocTitle(docTitle);
 
-            // 커스텀 태그
-            options.setTags(java.util.Arrays.asList("details:a:Details:", "example:a:Example:"));
+            // 커스텀 태그. apiNote·implSpec·implNote 는 JDK 문서가 쓰는 태그지만 javadoc 기본값에는 없고, 등록하지 않으면 내용이 통째로 빠진다
+            options.setTags(java.util.Arrays.asList("apiNote:a:API Note:", "implSpec:a:Implementation Requirements:",
+                    "implNote:a:Implementation Note:", "details:a:Details:", "example:a:Example:"));
 
             // 표준 태그
             options.setAuthor(true);
