@@ -124,7 +124,7 @@ class CodeReviewFixesTest {
         write(project.resolve("build.gradle"), with);
         run(project, "help");
         String guide = Files.readString(readme);
-        assertTrue(guide.contains("test:impl:1.0"));
+        assertTrue(guide.contains("| `test:impl` | 1.0 |"), guide);
 
         write(project.resolve("build.gradle"), projects.script("", ""));
         run(project, "help");
@@ -136,6 +136,40 @@ class CodeReviewFixesTest {
         write(project.resolve("build.gradle"), with);
         run(project, "help");
         assertEquals(guide, Files.readString(readme));
+    }
+
+    @Test
+    @DisplayName("선택 의존성은 붙여 넣을 수 있는 선언이 아니라 표로 안내한다 (적힌 버전이 앱의 Spring 버전을 바꾸지 않게)")
+    void optionalLibrariesAreListedNotDeclared() throws Exception {
+        projects.library("impl", "1.0", "a.b.Foo");
+        Path project = dir.resolve("demo");
+        write(project.resolve("settings.gradle"), "rootProject.name = 'demo'");
+        // 이전 버전이 만든 안내가 남아 있는 README
+        String old = """
+                # t
+
+                [//]: # 'S2_DEPS_INFO_START'
+
+                ```groovy
+                dependencies {
+                    implementation 'test:impl:0.9'
+                }
+                ```
+
+                [//]: # 'S2_DEPS_INFO_END'
+                """;
+        Path english = write(project.resolve("README.md"), old);
+        Path korean = write(project.resolve("README.ko.md"), old);
+        write(project.resolve("build.gradle"), projects.script("", "dependencies { compileOnly 'test:impl:1.0' }"));
+
+        run(project, "help");
+
+        for (Path readme : List.of(english, korean)) {
+            String text = Files.readString(readme);
+            assertTrue(text.contains("| `test:impl` | 1.0 |"), text);
+            assertFalse(text.contains("implementation") || text.contains("```"), text);
+        }
+        assertTrue(Files.readString(korean).contains("| 라이브러리 | 빌드에 쓴 버전 |"));
     }
 
     // ---- 기능 토글

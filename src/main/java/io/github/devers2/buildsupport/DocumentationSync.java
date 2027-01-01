@@ -191,22 +191,22 @@ final class DocumentationSync {
             } else {
                 StringBuilder depsBlock = new StringBuilder();
                 depsBlock.append("\n").append(stdStartMarker).append("\n\n---\n\n");
+                // 버전을 적은 implementation 줄로 안내하면 붙여 넣은 앱의 Spring 버전이 바뀌어 기동하지 못할 수 있으므로, 이름과 버전만 표로 적는다
                 if (isKorean) {
-                    depsBlock.append("**특정 기능(예: S2BindValidator)을 사용하려면 런타임에 다음 의존성을 엔드유저 프로젝트에 명시적으로 추가해야 합니다.** ");
-                    depsBlock.append("이 의존성이 누락되면 런타임에 `java.lang.NoClassDefFoundError`가 발생합니다.\n\n");
-                    depsBlock.append("**[Gradle 사용자]**\n\n```groovy\ndependencies {\n");
-                    depsBlock.append("    // 선택적 기능을 위한 필수 런타임 의존성\n");
+                    depsBlock.append("**선택 기능에 필요한 라이브러리** — 해당 기능을 쓸 때만 필요하고, 없어도 나머지 기능은 그대로 동작합니다. ");
+                    depsBlock.append("앱에 이미 있는 라이브러리(Spring Boot 스타터나 서블릿 컨테이너가 가져온 것 포함)는 다시 추가하지 말고 그 버전을 그대로 쓰십시오. ");
+                    depsBlock.append("아래 버전은 이 라이브러리를 빌드할 때 쓴 것이며, 앱의 Spring 을 여기에 맞춰 바꾸면 앱이 기동하지 못할 수 있습니다.\n\n");
+                    depsBlock.append("| 라이브러리 | 빌드에 쓴 버전 |\n|---|---|\n");
                 } else {
-                    depsBlock.append(
-                            "**To use certain functionalities (e.g., S2BindValidator), the end-user project must explicitly add the following dependencies to be available at runtime.** ");
-                    depsBlock.append(
-                            "Failure to include these dependencies will result in a `java.lang.NoClassDefFoundError` at runtime.\n\n");
-                    depsBlock.append("**[For Gradle Users]**\n\n```groovy\ndependencies {\n");
-                    depsBlock.append("    // Essential runtime dependencies for optional functionalities\n");
+                    depsBlock.append("**Libraries for optional features** — each one is needed only when you use a feature that depends on it; ");
+                    depsBlock.append("everything else works without it. If your application already has the library (including through a Spring Boot ");
+                    depsBlock.append("starter or the servlet container), keep that version instead of adding it again. The versions below are the ones ");
+                    depsBlock.append("this library was built with; changing your application's Spring to match them can keep the application from starting.\n\n");
+                    depsBlock.append("| Library | Built with |\n|---|---|\n");
                 }
                 for (String dl : depLines)
                     depsBlock.append(dl).append("\n");
-                depsBlock.append("}\n```\n\n").append(stdEndMarker);
+                depsBlock.append("\n").append(stdEndMarker);
 
                 // 4. 기존 블록 교체 또는 추가 로직임
                 if (fullBlockPattern.matcher(content).find()) {
@@ -460,6 +460,7 @@ final class DocumentationSync {
         return null;
     }
 
+    /** 배포본에 따라가지 않는 의존성({@code compileOnly} 등)을 안내 표의 줄로 모은다 */
     private static List<String> collectDependencies(Project project) {
         List<String> depLines = new ArrayList<>();
         String[] targets = { "compileOnly", "compileOnlyApi", "provided" };
@@ -476,8 +477,7 @@ final class DocumentationSync {
                 if (n == null || "unspecified".equals(n))
                     continue;
 
-                String notation = (g != null && v != null) ? g + ":" + n + ":" + v : (g != null ? g + ":" + n : n);
-                String line = "    implementation '" + notation + "'";
+                String line = "| `" + (g != null ? g + ":" + n : n) + "` | " + (v != null ? v : "-") + " |";
                 if (!depLines.contains(line))
                     depLines.add(line);
             }

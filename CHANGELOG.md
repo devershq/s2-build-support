@@ -15,6 +15,8 @@
 - A release that depends on a `-SNAPSHOT` version stops before anything is uploaded to a remote repository.
 - On GitHub Packages a snapshot is uploaded again even if the same version is already there (releases are still skipped).
 - The README version sync leaves the existing number in place instead of writing a `-SNAPSHOT` version.
+- The guide to optional dependencies at the end of a README is now a table of names and versions. It used to be `implementation` lines with a version, and pasting them
+  could change the application's Spring version and keep it from starting (for example `spring-boot-autoconfigure:3.5.16` in a Spring Boot 3.3 or 4.0 application).
 
 ## [1.0.2] - 2026-12-31
 
